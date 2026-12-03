@@ -15,7 +15,9 @@ jobs:
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
 
       - name: Show PowerShell version
         shell: pwsh
@@ -29,11 +31,12 @@ jobs:
         shell: pwsh
         run: |
           Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
-          Install-Module -Name PSScriptAnalyzer -Scope CurrentUser -Force -SkipPublisherCheck
+          Install-Module -Name PSScriptAnalyzer -Repository PSGallery -RequiredVersion 1.24.0 -Scope CurrentUser -Force
 
       - name: Run PowerShell security analysis
         shell: pwsh
         run: |
+          Import-Module -Name PSScriptAnalyzer -RequiredVersion 1.24.0 -Force
           Invoke-ScriptAnalyzer `
             -Path ./src `
             -Recurse `
@@ -44,8 +47,10 @@ jobs:
         shell: pwsh
         run: |
           Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
-          Install-Module -Name Pester -MinimumVersion 6.0.0 -Scope CurrentUser -Force -SkipPublisherCheck
+          Install-Module -Name Pester -Repository PSGallery -RequiredVersion 6.0.0 -Scope CurrentUser -Force
 
       - name: Run Pester tests
         shell: pwsh
-        run: Invoke-Pester -Path ./tests -CI -Output Detailed
+        run: |
+          Import-Module -Name Pester -RequiredVersion 6.0.0 -Force
+          Invoke-Pester -Path ./tests -CI -Output Detailed
