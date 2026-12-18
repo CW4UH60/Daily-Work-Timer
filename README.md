@@ -11,6 +11,9 @@ A local, presence-aware desktop work timer for Windows. **Work Timer** starts tr
 - **Accurate active-time calculation:** Active time is the workday elapsed time minus the union of inactive periods, preventing overlap from being counted twice.
 - **Editable inactive periods:** Review, add, modify, or remove manual, idle, paused, offline, sleep, and post-workday intervals.
 - **Pause and end controls:** Pause/resume the timer or explicitly end the workday.
+- **Always-on-top timer bar:** A full-width bar shows status, active hours, the next-tenth-hour countdown, Planned Hours, Scheduled End, start time, inactive time, and presence; less frequent tools are in an ellipsis (**⋯**) menu.
+- **Planned Hours and Scheduled End:** Set how long today's workday is planned to be (0.25–24 hours, default 8.00); Work Timer shows the resulting scheduled end time.
+- **End-of-day reminder:** From 15 minutes before Scheduled End, a reminder asks you to end the workday or snooze it for 5–50 minutes.
 - **Sleep and restart recovery:** Detects sleep/hibernate gaps and asks whether a period while the app was closed should count as work or be excluded.
 - **Daily history:** Browse, filter, and edit prior workdays; incomplete days can be reviewed and corrected.
 - **Excel work log:** Generates an `Work History.xlsx` workbook with a table, totals, and formulas—without requiring Microsoft Excel or third-party PowerShell modules to create it.
@@ -30,12 +33,12 @@ A local, presence-aware desktop work timer for Windows. **Work Timer** starts tr
 ## Installation
 
 1. Download or clone this repository.
-2. Save the script as `WorkTimer.ps1` in a location that will remain available. If your copy is named `WorkTimer_v2.txt`, rename it to `WorkTimer.ps1`.
-3. Open PowerShell 7 and run:
+2. Keep the repository (or at least `src\WorkTimer.ps1`) in a location that will remain available. The Start menu and startup shortcuts the app creates point at the script's current path.
+3. Open PowerShell 7 and run, from the repository folder:
 
    ```powershell
-   cd C:\Path\To\WorkTimer
-   pwsh -NoProfile -ExecutionPolicy Bypass -File .\WorkTimer.ps1
+   cd C:\Path\To\Daily-Work-Timer
+   pwsh -NoProfile -STA -ExecutionPolicy Bypass -File .\src\WorkTimer.ps1
    ```
 
    The `-ExecutionPolicy Bypass` value above applies only to that launch. Alternatively, use your organization's approved PowerShell execution-policy and code-signing process.
@@ -47,7 +50,7 @@ A local, presence-aware desktop work timer for Windows. **Work Timer** starts tr
 The app-created Start menu and startup shortcuts launch Work Timer without showing a PowerShell console. To launch it manually in the same manner, use:
 
 ```powershell
-conhost.exe --headless pwsh.exe -NoProfile -STA -WindowStyle Hidden -File "C:\Path\To\WorkTimer\WorkTimer.ps1"
+conhost.exe --headless pwsh.exe -NoProfile -STA -WindowStyle Hidden -File "C:\Path\To\Daily-Work-Timer\src\WorkTimer.ps1"
 ```
 
 On supported Windows versions, the application uses `conhost --headless`; otherwise, its shortcut logic falls back to launching `pwsh` directly.
@@ -75,16 +78,33 @@ All periods remain editable, and totals are recalculated after each change.
 
 ### Main window
 
-The main window provides four primary actions:
+The main window is an always-on-top bar that spans the width of the primary screen. It opens vertically centred on that screen; drag its title bar to move it up or down. From left to right it shows:
 
-- **End Workday** — completes the current day and saves its history record.
-- **Pause Timer** — pauses or resumes time tracking.
-- **Idle Periods** — reviews and edits inactive intervals for the current day.
-- **Work History** — filters, reviews, corrects, and opens past records in Excel.
+| Area | What it shows |
+| --- | --- |
+| **Status** | Waiting for activity, Tracking, Paused, Idle - not counting, or Workday complete, plus a status line underneath (for example, a pending-review or Excel-export notice). |
+| **Hours active** | Active hours rounded to one decimal place, with the exact duration below. |
+| **Countdown** | Time until active time reaches the next 0.1 hour, with a progress bar. |
+| **Planned Hours** | Editable planned length of today's workday, from 0.25 to 24 hours. The arrows change it by 0.25; you can also type a value. Default: 8.00. |
+| **Scheduled End** | Start time plus Planned Hours, as `HH:mm`. Pauses and idle periods do not move it. If it falls after midnight, it reads, for example, `01:30 (next day)`. Shows `-` until the workday starts. |
+| **Started / Inactive / Presence** | Workday start time, total inactive time, and whether you are currently active or away. |
+| **Pause Timer / End Workday** | Pause or resume tracking (the button reads **Resume Timer** while paused); end the workday and save it to history. |
+| **⋯** | Menu with **Idle Periods**, **Work History**, **Edit Start Time**, **Advanced Tools**, and **Close Work Timer**. |
+
+Planned Hours is saved with today's workday, so it survives closing and reopening Work Timer on the same day. A new day, or **Reset Today**, starts again at 8.00.
+
+### End-of-day reminder
+
+From 15 minutes before **Scheduled End**, while the workday is open, Work Timer shows a **Scheduled end is approaching** reminder above the bar. The reminder appears even when the timer is paused or idle, because Scheduled End is a clock time, not an amount of active work. Choose one of:
+
+- **End Workday** (or press Enter) — opens the usual **End today's workday?** confirmation. If you cancel that confirmation, the reminder appears again straight away.
+- **Snooze** (or press Esc) — hides the reminder for the selected time: 5 (default), 10, 20, 30, 40, or 50 minutes. When it runs out, the reminder appears again, and it keeps repeating until you end the workday.
+
+Changing Planned Hours, or restarting Work Timer, clears any snooze, so the reminder appears again straight away if you are already inside the 15-minute window.
 
 ### Advanced tools
 
-Press **Ctrl+Shift+A** while the main window is focused to open Advanced Tools. Available actions include:
+Open **⋯ → Advanced Tools**, or press **Ctrl+Shift+A** while the main window is focused. Available actions include:
 
 - Edit the current workday's start time.
 - Reopen a completed workday.
@@ -104,7 +124,7 @@ Work Timer stores data under:
 
 | File | Purpose |
 | --- | --- |
-| `state.json` | Current in-progress workday. |
+| `state.json` | Current in-progress workday, including its Planned Hours (`PlannedWorkHours`). |
 | `settings.json` | User settings, including idle threshold. |
 | `work-history.json` | Primary saved work-history data. |
 | `work-history.json.bak` | Backup retained during atomic history writes. |
@@ -120,9 +140,9 @@ To preserve history before changing computers or reinstalling Windows, close Wor
 ## Usage Notes
 
 - **Closing the app does not track time.** If you close Work Timer during an active workday, it asks for confirmation. When reopened, it prompts you to count the gap as work or exclude it.
-- **Sleep/hibernate is excluded automatically.** The detected interval can be adjusted later in **Idle Periods**.
+- **Sleep/hibernate is excluded automatically.** The detected interval can be adjusted later in **⋯ → Idle Periods**.
 - **End the workday when possible.** If a day rolls over without being ended, Work Timer flags the prior day for review so you can enter the actual end time or total hours worked.
-- **The default idle threshold is 480 minutes.** Adjust it in **Ctrl+Shift+A → Advanced Tools**.
+- **The default idle threshold is 480 minutes.** Adjust it in **⋯ → Advanced Tools** (or **Ctrl+Shift+A**).
 - **This is a personal local timekeeping utility.** Verify totals against your organization's timekeeping, attendance, and records requirements before using them for official reporting.
 
 ## Troubleshooting
@@ -141,15 +161,15 @@ Only one instance runs per Windows user to prevent conflicting writes to the sam
 
 ### The Excel workbook is not updating
 
-Close `Work History.xlsx` in Excel or any application that has locked it. Work Timer retries pending exports automatically; you can also use **Ctrl+Shift+A → Rebuild Excel Log**.
+Close `Work History.xlsx` in Excel or any application that has locked it. Work Timer retries pending exports automatically; you can also use **⋯ → Advanced Tools → Rebuild Excel Log**.
 
 ### I need to correct a prior day
 
-Open **Work History**, select the record, and choose **Edit Day**. For a day that was not ended before rollover, follow the prompted review workflow.
+Open **⋯ → Work History**, select the record, and choose **Edit Day**. For a day that was not ended before rollover, follow the prompted review workflow.
 
 ### I need diagnostic details
 
-Open **Ctrl+Shift+A → View Error Log**, or review:
+Open **⋯ → Advanced Tools → View Error Log**, or review:
 
 ```text
 %APPDATA%\PowerShellPresenceWorkTimer\errors.log
@@ -167,5 +187,5 @@ Contributions are welcome. Before submitting a change:
 
 1. Keep the application compatible with PowerShell 7.2 and Windows.
 2. Preserve local-first behavior and avoid adding telemetry or external dependencies without explicit documentation.
-3. Test start/stop, pause, idle detection, sleep/restart recovery, history editing, and Excel export.
+3. Test start/stop, pause, idle detection, sleep/restart recovery, history editing, Planned Hours and the end-of-day reminder, and Excel export.
 4. Update this README when user-visible behavior, stored data, or requirements change.
