@@ -13,7 +13,9 @@
     is the timer start time plus Planned Hours and is not extended by inactive periods. A visual
     reminder begins 15 minutes before Scheduled End; choose 5, 10, 20, 30, 40, or 50 minutes to snooze, or end the workday.
 
-    Main window: always-on-top bottom bar with Pause, End Workday, and an ellipsis menu for other tools.
+    Main window: always-on-top bar spanning the full width of the screen's work area. It opens vertically
+    centred and can be dragged up or down (or to another monitor) by its title bar. It has Pause, End
+    Workday, and an ellipsis menu for other tools.
     Everything else (edit start time, reopen/reset the day, start with Windows, idle
     threshold, data tools) is under Ctrl+Shift+A.
 
@@ -26,7 +28,7 @@
       errors.log          Diagnostic log
 
     Launch without a console window (this is what the shortcuts created by the app use):
-      conhost.exe --headless pwsh.exe -NoProfile -STA -WindowStyle Hidden -File "C:\Path\WorkTimer.ps1"
+      conhost.exe --headless pwsh.exe -NoProfile -STA -WindowStyle Hidden -File "C:\Path\src\WorkTimer.ps1"
 #>
 
 [CmdletBinding()]
@@ -308,6 +310,11 @@ $script:AppIcon = $null
 $script:EodAlertSnoozedUntil = [DateTime]::MinValue
 $script:EodAlertDialogOpen = $false
 $script:EodAlertForEnd = $null
+$script:EodAlertForm = $null        # The open end-of-day alert, so the timer can close it if the day ends.
+$script:TickRunning = $false        # Guards Invoke-Tick against re-entry from nested message loops.
+$script:BarMoving = $false          # True while the user drags the bar by its title bar.
+$script:LayingOutBar = $false       # Guards Update-BarLayout against re-entry from its own Resize events.
+$script:SyncingPlannedHours = $false # True while Update-Display mirrors the saved Planned Hours into the box.
 
 # ---------------------------------------------------------------------------
 # General helpers
@@ -436,13 +443,23 @@ function Get-SecondsToNextTenth {
 # ---------------------------------------------------------------------------
 
 function Read-Settings {
-    $script:Settings = [pscustomobject]@{ IdleThresholdMinutes = 480 }
+    $script:Settings = [pscustomobject]@{ IdleThresholdMinutes = 480; PlannedWorkHours = [double]8 }
     if (-not (Test-Path -LiteralPath $script:SettingsPath -PathType Leaf)) { return }
     try {
         $saved = Get-Content -LiteralPath $script:SettingsPath -Raw | ConvertFrom-Json
         $minutes = Get-PropertyValue $saved 'IdleThresholdMinutes'
         if ($null -ne $minutes -and [int]$minutes -ge 1 -and [int]$minutes -le 1440) {
             $script:Settings.IdleThresholdMinutes = [int]$minutes
+        }
+        # Last Planned Hours value the user chose; used as the default for each new workday.
+        # Parsed on its own so a bad value (e.g. "eight", NaN) cannot discard the other settings.
+        $plannedRaw = Get-PropertyValue $saved 'PlannedWorkHours'
+        $plannedHours = [double]0
+        if ($null -ne $plannedRaw -and
+            [double]::TryParse([string]$plannedRaw, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$plannedHours) -and
+            -not [double]::IsNaN($plannedHours) -and -not [double]::IsInfinity($plannedHours) -and
+            $plannedHours -ge 0.25 -and $plannedHours -le 24) {
+            $script:Settings.PlannedWorkHours = [math]::Round($plannedHours, 2)
         }
     }
     catch { Write-AppLog 'Could not read settings; using defaults.' $_ }
@@ -498,6 +515,16 @@ function Close-SingleInstance {
 # ---------------------------------------------------------------------------
 
 function New-DayState {
+    # New days start from the last Planned Hours the user chose (settings.json), else 8.
+    # Looked up defensively so the function also works where settings were never loaded.
+    $plannedHours = [double]8
+    try {
+        $settings = Get-Variable -Name Settings -ValueOnly -ErrorAction Ignore
+        $savedHours = if ($null -ne $settings -and $null -ne $settings.PSObject.Properties['PlannedWorkHours']) { [double]$settings.PlannedWorkHours } else { $null }
+        if ($null -ne $savedHours -and -not [double]::IsNaN($savedHours) -and -not [double]::IsInfinity($savedHours) -and
+            $savedHours -ge 0.25 -and $savedHours -le 24) { $plannedHours = $savedHours }
+    }
+    catch { $plannedHours = [double]8 }
     [pscustomobject]@{
         Version           = 3
         DateKey           = Get-DateKey
@@ -513,7 +540,7 @@ function New-DayState {
         LastSampleTime    = Get-Date
         CurrentIdleStart  = $null
         AdjustmentSeconds = [double]0   # Only non-zero for a day migrated from version 1.
-        PlannedWorkHours  = [double]8   # Scheduled duration; does not affect active-time calculation.
+        PlannedWorkHours  = $plannedHours   # Scheduled duration; does not affect active-time calculation.
         Periods           = New-List
     }
 }
@@ -594,8 +621,16 @@ function Read-State {
         $state.EndReason = [string](Get-PropertyValue $saved 'EndReason' '')
         $state.CurrentIdleStart = ConvertFrom-IsoValue (Get-PropertyValue $saved 'CurrentIdleStart')
         $state.AdjustmentSeconds = [double](Get-PropertyValue $saved 'AdjustmentSeconds' 0)
-        $plannedHours = [double](Get-PropertyValue $saved 'PlannedWorkHours' 8)
-        $state.PlannedWorkHours = if ($plannedHours -ge 0.25 -and $plannedHours -le 24) { $plannedHours } else { [double]8 }
+        # Parsed on its own: a non-numeric, non-finite or out-of-range value falls back to the default
+        # (settings, else 8) instead of throwing and discarding the whole running workday.
+        $plannedRaw = Get-PropertyValue $saved 'PlannedWorkHours'
+        $plannedHours = [double]0
+        if ($null -ne $plannedRaw -and
+            [double]::TryParse([string]$plannedRaw, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$plannedHours) -and
+            -not [double]::IsNaN($plannedHours) -and -not [double]::IsInfinity($plannedHours) -and
+            $plannedHours -ge 0.25 -and $plannedHours -le 24) {
+            $state.PlannedWorkHours = $plannedHours
+        }
         $lastSample = ConvertFrom-IsoValue (Get-PropertyValue $saved 'LastSampleTime')
         $state.LastSampleTime = if ($null -eq $lastSample) { Get-Date } else { $lastSample }
 
@@ -1901,13 +1936,66 @@ function Get-PlannedEndTime {
 
 function Set-PlannedWorkHours {
     param([double]$Hours)
-    if ($Hours -lt 0.25 -or $Hours -gt 24) { return }
+    # NaN fails every comparison, so it must be rejected explicitly along with +/-Infinity.
+    if ([double]::IsNaN($Hours) -or [double]::IsInfinity($Hours) -or $Hours -lt 0.25 -or $Hours -gt 24) { return }
     $script:State.PlannedWorkHours = [math]::Round($Hours, 2)
     # Changing the planned workday creates a new scheduled end; permit its own alert.
     $script:EodAlertSnoozedUntil = [DateTime]::MinValue
     $script:EodAlertForEnd = $null
     Save-State
     Update-Display
+}
+
+function Save-PlannedHoursDefault {
+    # Remembers the last Planned Hours the user chose so new workdays start with it (settings.json).
+    param([double]$Hours)
+    if ([double]::IsNaN($Hours) -or [double]::IsInfinity($Hours) -or $Hours -lt 0.25 -or $Hours -gt 24 -or $null -eq $script:Settings) { return }
+    $rounded = [math]::Round($Hours, 2)
+    if ([double]$script:Settings.PlannedWorkHours -eq $rounded) { return }
+    $script:Settings.PlannedWorkHours = $rounded
+    Save-Settings
+}
+
+function Show-PlannedHoursDialog {
+    # Keyboard-accessible way to change Planned Hours when the bar is too narrow to show its box.
+    $s = $script:State
+    $form = New-DialogForm -Title 'Planned Hours' -Width 380 -Height 236
+    $heading = New-Label 'How long is today''s workday?' 24 18 $script:Fonts.Heading
+    $caption = New-Label 'PLANNED HOURS' 24 62 $script:Fonts.Caption $script:Colors.Muted
+    $box = [Windows.Forms.NumericUpDown]::new()
+    $box.Bounds = New-Rect 24 84 110 28
+    $box.Font = $script:Fonts.Body
+    $box.DecimalPlaces = 2
+    $box.Increment = [decimal]0.25
+    $box.Minimum = [decimal]0.25
+    $box.Maximum = [decimal]24
+    $box.Value = [decimal]$s.PlannedWorkHours
+    $box.AccessibleName = 'Planned hours'
+    $box.AccessibleDescription = 'Planned length of today''s workday in hours, 0.25 to 24. New workdays start with the last value you chose.'
+    $preview = New-Label '' 24 124 $script:Fonts.Body $script:Colors.Muted 332 22
+    $updatePreview = {
+        $end = if ($s.TrackingStarted -and $null -ne $s.SessionStart) { ([DateTime]$s.SessionStart).AddHours([double]$box.Value) } else { $null }
+        $preview.Text = if ($null -eq $end) { 'Scheduled end appears once the timer starts.' }
+            elseif ($end.Date -gt ([DateTime]$s.SessionStart).Date) { 'Scheduled end: {0} (next day)' -f (Format-Time $end 'HH:mm') }
+            else { 'Scheduled end: {0}' -f (Format-Time $end 'HH:mm') }
+    }
+    & $updatePreview
+    $box.Add_ValueChanged($updatePreview)
+    $ok = New-Button 'Apply' 146 176 110 38 'Primary'; $ok.DialogResult = [Windows.Forms.DialogResult]::OK
+    $cancel = New-Button 'Cancel' 264 176 92 38; $cancel.DialogResult = [Windows.Forms.DialogResult]::Cancel
+    $form.Controls.AddRange(@($heading, $caption, $box, $preview, $ok, $cancel))
+    $form.AcceptButton = $ok
+    $form.CancelButton = $cancel
+    $form.ActiveControl = $box
+    try {
+        if ((Show-Modal $form) -ne [Windows.Forms.DialogResult]::OK) { return }
+        $hours = [double]$box.Value
+    }
+    finally { $form.Dispose() }
+    # Only apply to the day the dialog was opened for (the day can roll over while it is open).
+    if (-not [object]::ReferenceEquals($script:State, $s)) { return }
+    Set-PlannedWorkHours -Hours $hours
+    Save-PlannedHoursDefault -Hours $hours
 }
 
 function Show-EndOfDayAlert {
@@ -1962,13 +2050,19 @@ function Show-EndOfDayAlert {
     $form.Controls.AddRange(@($stripe, $heading, $message, $snoozeCaption, $snoozeBox, $footer))
     $form.ClientSize = [Drawing.Size]::new($form.ClientSize.Width, (Px 186) + $footer.Height)
 
+    # Remember the open alert (and the day it belongs to) so the timer can close it if that day ends.
+    $form.Tag = $script:State
+    $script:EodAlertForm = $form
     try {
         # Explicit modal ownership preserves the alert's z-order above the always-on-top main window.
         $result = if ($null -ne $form.Owner) { $form.ShowDialog($form.Owner) } else { Show-Modal $form }
         $minutes = @(5, 10, 20, 30, 40, 50)[$snoozeBox.SelectedIndex]
         return [pscustomobject]@{ Result = $result; SnoozeMinutes = [int]$minutes }
     }
-    finally { $form.Dispose() }
+    finally {
+        $script:EodAlertForm = $null
+        $form.Dispose()
+    }
 }
 
 function Test-EndOfDayAlert {
@@ -1987,9 +2081,18 @@ function Test-EndOfDayAlert {
     $script:EodAlertDialogOpen = $true
     try {
         $choice = Show-EndOfDayAlert -ScheduledEnd $scheduledEnd
-        if ($choice.Result -eq [Windows.Forms.DialogResult]::Yes) {
+        if ($choice.Result -eq [Windows.Forms.DialogResult]::Abort) {
+            # Closed by the timer because the workday ended or rolled over while the alert was open.
+        }
+        elseif ($choice.Result -eq [Windows.Forms.DialogResult]::Yes) {
             # Reuse the normal end-of-day confirmation/workflow, so history is saved consistently.
-            Request-EndWorkday
+            # Only for the same workday the alert was raised for (the day can roll over while it is open).
+            if ([object]::ReferenceEquals($script:State, $s)) { Request-EndWorkday }
+            if ([object]::ReferenceEquals($script:State, $s) -and -not $s.Ended) {
+                # The confirmation was cancelled: treat it as a 5-minute snooze instead of re-alerting every tick.
+                $script:EodAlertSnoozedUntil = (Get-Date).AddMinutes(5)
+                $script:EodAlertForEnd = $scheduledEnd
+            }
         }
         else {
             $script:EodAlertSnoozedUntil = (Get-Date).AddMinutes([int]$choice.SnoozeMinutes)
@@ -2023,6 +2126,65 @@ function New-MovableBarGroup {
     $panel
 }
 
+function Update-BarLayout {
+    # Sizes the spacer so Pause, End Workday, and the ellipsis sit at the far right of the bar. On a work
+    # area too narrow for every group, the least important groups are hidden (in the order listed in
+    # $ui.CollapseOrder) until the actions fit, so they never scroll off screen.
+    $ui = $script:Ui
+    $bar = $ui.Bar
+    if ($null -eq $bar -or $bar.IsDisposed -or $script:LayingOutBar) { return }
+    $script:LayingOutBar = $true
+    $bar.SuspendLayout()
+    try {
+        # The outer width, not ClientSize: a transient scrollbar must not shrink the result.
+        $available = $bar.Width - $bar.Padding.Horizontal
+        $required = 0
+        foreach ($group in $ui.BarGroups) {
+            $group.Visible = $true
+            $required += $group.Width + $group.Margin.Horizontal
+        }
+        foreach ($group in $ui.CollapseOrder) {
+            if ($required -le $available) { break }
+            $group.Visible = $false
+            $required -= $group.Width + $group.Margin.Horizontal
+        }
+        $ui.Spacer.Width = [math]::Max(0, $available - $required - $ui.Spacer.Margin.Horizontal)
+    }
+    finally {
+        $bar.ResumeLayout($true)
+        $script:LayingOutBar = $false
+    }
+}
+
+function Update-BarBounds {
+    # Keeps the bar spanning the full width of the work area of the screen it is on. Called at startup,
+    # after the user drags it, and from the timer tick, which picks up resolution changes, monitors being
+    # added or removed, and taskbar moves. (Polled on the UI thread instead of subscribing to
+    # SystemEvents.DisplaySettingsChanged, whose handler can run on a thread with no PowerShell runspace.)
+    $form = $script:MainForm
+    if ($null -eq $form -or $form.IsDisposed -or $form.WindowState -ne [Windows.Forms.FormWindowState]::Normal) { return }
+    $workArea = [Windows.Forms.Screen]::FromControl($form).WorkingArea
+    $top = [math]::Max($workArea.Top, [math]::Min($form.Top, $workArea.Bottom - $form.Height))
+    if ($form.Left -ne $workArea.Left -or $form.Width -ne $workArea.Width -or $form.Top -ne $top) {
+        $form.SetBounds($workArea.Left, $top, $workArea.Width, $form.Height)
+    }
+}
+
+function Open-MainMenu {
+    # Opens the ellipsis menu below its button. From the keyboard the first item is selected so the
+    # arrow keys, Enter, and Esc work straight away.
+    param([switch]$FromKeyboard)
+    $button = $script:Ui.MenuButton
+    if ($null -eq $button -or $button.IsDisposed -or -not $button.Visible) { return }
+    $menu = $button.ContextMenuStrip
+    $menu.Show($button, [Drawing.Point]::new(0, $button.Height))
+    if ($FromKeyboard) {
+        foreach ($item in $menu.Items) {
+            if ($item.Visible -and $item.Enabled -and $item -isnot [Windows.Forms.ToolStripSeparator]) { [void]$item.Select(); break }
+        }
+    }
+}
+
 function Initialize-MainWindow {
     $c = $script:Colors
     $f = $script:Fonts
@@ -2033,11 +2195,13 @@ function Initialize-MainWindow {
     $form.AutoScaleMode = [Windows.Forms.AutoScaleMode]::None
     # A normal title bar allows the compact timer window to be moved anywhere on screen.
     # TopMost keeps it visible over other windows without covering an entire screen edge.
-    # Span the primary display width. The standard title bar remains so the bar can still be moved vertically.
+    # Span the display width. The standard title bar remains so the bar can still be moved vertically
+    # (or to another monitor, where Update-BarBounds re-fits it to that screen).
     $workArea = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     # Extra client height keeps the larger timer detail text fully visible.
     $form.ClientSize = [Drawing.Size]::new($workArea.Width, (Px 132))
     $form.FormBorderStyle = [Windows.Forms.FormBorderStyle]::FixedSingle
+    $form.Width = $workArea.Width
     $form.MaximizeBox = $false
     $form.StartPosition = [Windows.Forms.FormStartPosition]::Manual
     $form.Left = $workArea.Left
@@ -2058,13 +2222,22 @@ function Initialize-MainWindow {
     $bar.AutoScroll = $true
     $bar.Padding = [Windows.Forms.Padding]::new((Px 8), (Px 8), (Px 8), (Px 8))
     $bar.BackColor = $c.Header
+    $ui.Bar = $bar
+    $ui.ToolTip = [Windows.Forms.ToolTip]::new()
 
     # App/status group.
     $identity = New-MovableBarGroup 148
-    $ui.Title = New-Label 'Work Timer — drag title bar to move' 8 6 $f.BarTitle ([Drawing.Color]::White)
+    $ui.Title = New-Label 'Work Timer' 8 6 $f.BarTitle ([Drawing.Color]::White)
     $ui.StatusDot = New-Label ([string][char]0x25CF) 8 36 $f.BarDetailStrong $c.Neutral
     $ui.Status = New-Label '' 24 35 $f.BarDetailStrong ([Drawing.Color]::White) 116 21
+    # Long states such as 'Waiting for activity' end in '...'; the label then shows the full text on hover.
+    $ui.Status.AutoEllipsis = $true
+    # The footer shows a short message; Update-Display puts the full text in its tooltip.
     $ui.Footer = New-Label '' 8 60 $f.BarDetail $c.HeaderMuted 132 22
+    $ui.Footer.AccessibleRole = [Windows.Forms.AccessibleRole]::StaticText
+    $ui.Footer.Add_Click({
+        if (@(Get-PendingReviews).Count -gt 0) { Invoke-UiAction 'Previous workday' { Show-PendingReviews } }
+    })
     $identity.Controls.AddRange(@($ui.Title, $ui.StatusDot, $ui.Status, $ui.Footer))
 
     # Main active-hours group.
@@ -2087,6 +2260,7 @@ function Initialize-MainWindow {
 
     # Planned duration and scheduled end groups.
     $plannedGroup = New-MovableBarGroup 170
+    $ui.PlannedGroup = $plannedGroup
     $plannedCaption = New-Label 'PLANNED HOURS' 8 13 $f.BarCaption $c.HeaderMuted
     $ui.PlannedHours = [Windows.Forms.NumericUpDown]::new()
     $ui.PlannedHours.Bounds = New-Rect 8 39 88 30
@@ -2096,6 +2270,9 @@ function Initialize-MainWindow {
     $ui.PlannedHours.Minimum = [decimal]0.25
     $ui.PlannedHours.Maximum = [decimal]24
     $ui.PlannedHours.Value = [decimal]$script:State.PlannedWorkHours
+    $ui.PlannedHours.AccessibleName = 'Planned hours'
+    $ui.PlannedHours.AccessibleDescription = 'Planned length of today''s workday in hours, 0.25 to 24. Scheduled end is the start time plus this. New workdays start with the last value you chose.'
+    $ui.PlannedHours.TabIndex = 0
     $plannedSuffix = New-Label 'hours' 103 44 $f.BarDetail ([Drawing.Color]::White)
     $plannedGroup.Controls.AddRange(@($plannedCaption, $ui.PlannedHours, $plannedSuffix))
 
@@ -2121,18 +2298,34 @@ function Initialize-MainWindow {
     $actions = New-MovableBarGroup 204
     $ui.PauseButton = New-Button 'Pause Timer' 8 29 92 38
     $ui.EndButton = New-Button 'End Workday' 106 29 92 38 'Primary'
+    $ui.PauseButton.AccessibleName = 'Pause timer'
+    $ui.PauseButton.AccessibleDescription = 'Pauses or resumes counting active time. Paused time is recorded as inactive.'
+    $ui.PauseButton.TabIndex = 0
+    $ui.EndButton.AccessibleName = 'End workday'
+    $ui.EndButton.AccessibleDescription = 'Ends today''s workday after a confirmation and saves it to your work history.'
+    $ui.EndButton.TabIndex = 1
     $actions.Controls.AddRange(@($ui.PauseButton, $ui.EndButton))
 
     $overflow = New-MovableBarGroup 48
     $ui.MenuButton = New-Button ([string][char]0x22EF) 5 24 38 42
     $ui.MenuButton.Font = [Drawing.Font]::new('Segoe UI', 18, [Drawing.FontStyle]::Regular)
     $ui.MenuButton.AccessibleName = 'More options'
+    $ui.MenuButton.AccessibleDescription = 'Opens a menu with Idle Periods, Work History, Edit Start Time, Advanced Tools, and Close Work Timer.'
+    $ui.MenuButton.AccessibleRole = [Windows.Forms.AccessibleRole]::ButtonMenu
+    $ui.MenuButton.TabIndex = 0
     $overflow.Controls.Add($ui.MenuButton)
 
     $menu = [Windows.Forms.ContextMenuStrip]::new()
+    $menu.AccessibleName = 'More options'
+    $ui.ReviewMenuItem = $menu.Items.Add('Fix Previous Workday...')
+    $ui.ReviewMenuSeparator = [Windows.Forms.ToolStripSeparator]::new()
+    [void]$menu.Items.Add($ui.ReviewMenuSeparator)
     $idleItem = $menu.Items.Add('Idle Periods')
     $historyItem = $menu.Items.Add('Work History')
     $editStartItem = $menu.Items.Add('Edit Start Time')
+    # Shown only when the bar is too narrow for the Planned Hours box (see Update-BarLayout).
+    $ui.PlannedMenuItem = $menu.Items.Add('Planned Hours...')
+    $ui.PlannedMenuItem.Add_Click({ Invoke-UiAction 'Planned hours' { Show-PlannedHoursDialog } })
     [void]$menu.Items.Add('-')
     $advancedItem = $menu.Items.Add('Advanced Tools')
     [void]$menu.Items.Add('-')
@@ -2142,16 +2335,30 @@ function Initialize-MainWindow {
     $editStartItem.Add_Click({ Invoke-UiAction 'Edit start time' { Show-EditStartTime } })
     $advancedItem.Add_Click({ Invoke-UiAction 'Advanced tools' { Show-AdvancedTools } })
     $closeItem.Add_Click({ $script:MainForm.Close() })
-    # Assign the menu to the button and explicitly open it on a normal left click.
+    # Keyboard route to the pending-review prompt that the footer opens on click.
+    $ui.ReviewMenuItem.Add_Click({ Invoke-UiAction 'Previous workday' { Show-PendingReviews } })
+    $menu.Add_Opening({
+        $hasPending = @(Get-PendingReviews).Count -gt 0
+        $script:Ui.ReviewMenuItem.Visible = $hasPending
+        $script:Ui.ReviewMenuSeparator.Visible = $hasPending
+        $script:Ui.PlannedMenuItem.Visible = -not $script:Ui.PlannedGroup.Visible
+    })
+    # Assign the menu to the button and explicitly open it on a left click, Enter, or Space.
+    # (The Apps key and Shift+F10 open it from anywhere on the bar; see the form's KeyDown handler.)
     $ui.MenuButton.ContextMenuStrip = $menu
     $ui.MenuButton.Add_Click({
         param($source, $e)
-        $source.ContextMenuStrip.Show($source, [Drawing.Point]::new(0, $source.Height))
+        Open-MainMenu -FromKeyboard:($e -isnot [Windows.Forms.MouseEventArgs])
     })
 
     $ui.PlannedHours.Add_ValueChanged({
         param($source, $e)
-        Invoke-UiAction 'Update planned work hours' { Set-PlannedWorkHours -Hours ([double]$source.Value) }
+        # Update-Display only mirrors the saved value into the box; that is not a user choice.
+        if ($script:SyncingPlannedHours) { return }
+        Invoke-UiAction 'Update planned work hours' {
+            Set-PlannedWorkHours -Hours ([double]$source.Value)
+            Save-PlannedHoursDefault -Hours ([double]$source.Value)
+        }
     })
     $ui.EndButton.Add_Click({ Invoke-UiAction 'End workday' { Request-EndWorkday } })
     $ui.PauseButton.Add_Click({ Invoke-UiAction 'Pause' { Switch-Pause } })
@@ -2161,11 +2368,25 @@ function Initialize-MainWindow {
     $spacer = [Windows.Forms.Panel]::new()
     $spacer.Height = Px 108
     $spacer.Margin = [Windows.Forms.Padding]::new(0)
-    $fixedContentWidth = Px 1356   # identity + active + countdown + planned + end + stats + actions + ellipsis groups
-    $spacer.Width = [math]::Max(0, $form.ClientSize.Width - $fixedContentWidth - (Px 16))
+    $spacer.TabStop = $false
+    $ui.Spacer = $spacer
+    $ui.BarGroups = @($identity, $activeGroup, $countdownGroup, $plannedGroup, $endGroup, $stats, $actions, $overflow)
+    # Hidden first-to-last when the work area is too narrow; the hours, actions, and ellipsis always stay.
+    $ui.CollapseOrder = @($stats, $countdownGroup, $plannedGroup, $endGroup, $identity)
 
-    $bar.Controls.AddRange(@($identity, $activeGroup, $countdownGroup, $plannedGroup, $endGroup, $stats, $spacer, $actions, $overflow))
+    $barControls = @($identity, $activeGroup, $countdownGroup, $plannedGroup, $endGroup, $stats, $spacer, $actions, $overflow)
+    # Tab order follows the bar left to right: Planned Hours, Pause, End Workday, then the ellipsis.
+    for ($n = 0; $n -lt $barControls.Count; $n++) { $barControls[$n].TabIndex = $n }
+    $bar.Controls.AddRange($barControls)
     $form.Controls.Add($bar)
+    Update-BarLayout
+    $bar.Add_Resize({ Update-BarLayout })
+    $form.Add_ResizeBegin({ $script:BarMoving = $true })
+    $form.Add_ResizeEnd({
+        # Dragged by the title bar, possibly onto another monitor: re-fit to that screen's work area.
+        $script:BarMoving = $false
+        Update-BarBounds
+    })
 
     $form.Add_KeyDown({
         param($source, $e)
@@ -2173,6 +2394,19 @@ function Initialize-MainWindow {
             $e.SuppressKeyPress = $true
             Invoke-UiAction 'Advanced tools' { Show-AdvancedTools }
         }
+        elseif (($e.KeyCode -eq [Windows.Forms.Keys]::Apps -and -not $e.Modifiers) -or
+            ($e.KeyCode -eq [Windows.Forms.Keys]::F10 -and $e.Modifiers -eq [Windows.Forms.Keys]::Shift)) {
+            # The context-menu key opens the ellipsis menu wherever focus is on the bar, except in the
+            # Planned Hours box, which keeps its own Cut/Copy/Paste menu.
+            if ($source.ActiveControl -eq $script:Ui.PlannedHours) { return }
+            $e.SuppressKeyPress = $true
+            Open-MainMenu -FromKeyboard
+        }
+    })
+    $form.Add_KeyUp({
+        param($source, $e)
+        # Windows sends its own context-menu message when the Apps key is released; the menu is already open.
+        if ($e.KeyCode -eq [Windows.Forms.Keys]::Apps -and $source.ActiveControl -ne $script:Ui.PlannedHours) { $e.Handled = $true }
     })
     $form.Add_FormClosing({
         param($source, $e)
@@ -2189,6 +2423,8 @@ function Initialize-MainWindow {
         try { Update-Sample; Save-State } catch { Write-AppLog 'Could not save state while closing.' $_ }
     })
     $form.Add_Shown({
+            # Fit the bar to the work area of the screen it opened on before any startup prompt appears.
+            Update-BarBounds
             Invoke-UiAction 'Startup' { Complete-Startup }
     })
     Set-WindowAppIdentity -Form $form
@@ -2275,19 +2511,25 @@ function Update-Display {
     $ui.Started.Text = if ($s.TrackingStarted) { Format-Time $s.SessionStart 'HH:mm' } else { '-' }
 
     $plannedEnd = Get-PlannedEndTime -State $s
-    $ui.EndOfDay.Text = if ($null -eq $plannedEnd) {
-        '-'
-    }
-    elseif ($plannedEnd.Date -gt ([DateTime]$s.SessionStart).Date) {
-        '{0} (next day)' -f (Format-Time $plannedEnd 'HH:mm')
+    # The label is narrow: an end on a later day is shown as 'HH:mm +1d', with the full text in the tooltip.
+    if ($null -eq $plannedEnd) {
+        $endText = '-'; $endTip = 'Scheduled end appears once the timer starts.'
     }
     else {
-        Format-Time $plannedEnd 'HH:mm'
+        $days = ($plannedEnd.Date - ([DateTime]$s.SessionStart).Date).Days
+        $endText = if ($days -gt 0) { '{0} +{1}d' -f (Format-Time $plannedEnd 'HH:mm'), $days } else { Format-Time $plannedEnd 'HH:mm' }
+        $endTip = 'Scheduled end: {0}{1}' -f (Format-Time $plannedEnd 'HH:mm'), $(if ($days -eq 1) { ' (next day)' } elseif ($days -gt 1) { " ($days days later)" } else { '' })
     }
+    if ($ui.EndOfDay.Text -ne $endText) { $ui.EndOfDay.Text = $endText }
+    if ($ui.EndOfDay.AccessibleName -ne $endTip) { $ui.EndOfDay.AccessibleName = $endTip }
+    if ($ui.ToolTip.GetToolTip($ui.EndOfDay) -ne $endTip) { $ui.ToolTip.SetToolTip($ui.EndOfDay, $endTip) }
 
     # Synchronize the editable control after state reloads/resets without recursively changing state.
     $plannedValue = [decimal]$s.PlannedWorkHours
-    if ($ui.PlannedHours.Value -ne $plannedValue) { $ui.PlannedHours.Value = $plannedValue }
+    if ($ui.PlannedHours.Value -ne $plannedValue) {
+        $script:SyncingPlannedHours = $true
+        try { $ui.PlannedHours.Value = $plannedValue } finally { $script:SyncingPlannedHours = $false }
+    }
 
     $ui.Inactive.Text = if ($s.TrackingStarted) { Format-Duration $summary.InactiveSeconds } else { '-' }
     $ui.Presence.Text = if ($script:IsPresent) { 'Active' } else { 'Away {0}' -f (Format-Duration ($script:IdleMilliseconds / 1000)) }
@@ -2297,22 +2539,29 @@ function Update-Display {
     $ui.EndButton.Enabled = $open
     $ui.PauseButton.Enabled = $open
     $ui.PauseButton.Text = if ($s.Paused) { 'Resume Timer' } else { 'Pause Timer' }
+    $pauseName = if ($s.Paused) { 'Resume timer' } else { 'Pause timer' }
+    if ($ui.PauseButton.AccessibleName -ne $pauseName) { $ui.PauseButton.AccessibleName = $pauseName }
     # Idle Periods is available from the ellipsis menu; the editor itself checks whether tracking has started.
 
     $pending = @($script:History | Where-Object { $_.NeedsReview }).Count
     $ui.Footer.Cursor = if ($pending -gt 0) { [Windows.Forms.Cursors]::Hand } else { [Windows.Forms.Cursors]::Default }
+    # The footer is narrow: show a short message and keep the full sentence in the tooltip.
     if ($null -ne $script:LastTickError) {
-        $ui.Footer.Text = "Problem: $($script:LastTickError)"; $ui.Footer.ForeColor = $c.Danger
+        $footerText = 'Timer problem'; $footerTip = "Problem: $($script:LastTickError)"; $ui.Footer.ForeColor = $c.Danger
     }
     elseif ($pending -gt 0) {
-        $ui.Footer.Text = 'A previous workday was never ended - click here to enter when you stopped.'; $ui.Footer.ForeColor = $c.Warning
+        $footerText = 'Fix previous day'; $footerTip = 'A previous workday was never ended - click here (or use the ... menu) to enter when you stopped.'; $ui.Footer.ForeColor = $c.Warning
     }
     elseif ($script:ExcelPending) {
-        $ui.Footer.Text = 'Work History.xlsx is open elsewhere - it will update when closed.'; $ui.Footer.ForeColor = $c.Warning
+        $footerText = 'Excel file open'; $footerTip = 'Work History.xlsx is open elsewhere - it will update when closed.'; $ui.Footer.ForeColor = $c.Warning
     }
     else {
-        $ui.Footer.Text = 'History is saved to Work History.xlsx'; $ui.Footer.ForeColor = $c.Muted
+        $footerText = 'Saved to Excel'; $footerTip = 'History is saved to Work History.xlsx'; $ui.Footer.ForeColor = $c.Muted
     }
+    if ($ui.Footer.Text -ne $footerText) { $ui.Footer.Text = $footerText }
+    if ($ui.Footer.AccessibleName -ne $footerTip) { $ui.Footer.AccessibleName = $footerTip }
+    # Only touch the tooltips when their text changes, so an open tooltip does not flicker every second.
+    if ($ui.ToolTip.GetToolTip($ui.Footer) -ne $footerTip) { $ui.ToolTip.SetToolTip($ui.Footer, $footerTip) }
 }
 
 function Invoke-Tick {
@@ -2339,6 +2588,27 @@ function Invoke-Tick {
         $script:ReviewPromptDue = $true
     }
     Update-Display
+}
+
+function Invoke-TickPrompts {
+    # Dialogs the timer raises on its own. They run after Invoke-Tick has returned, so the timer keeps
+    # ticking (and the bar keeps updating) underneath them without Invoke-Tick ever being re-entered.
+    $alert = $script:EodAlertForm
+    if ($null -ne $alert -and -not $alert.IsDisposed) {
+        $s = $script:State
+        if ($s.Ended -or -not $s.TrackingStarted -or -not [object]::ReferenceEquals($alert.Tag, $s)) {
+            # Never leave the end-of-day alert up after its workday has ended.
+            $alert.DialogResult = [Windows.Forms.DialogResult]::Abort
+        }
+        return
+    }
+    # One prompt at a time, and never on top of a dialog the user opened (e.g. the End Workday confirmation).
+    if ($script:EodAlertDialogOpen -or $script:ReviewDialogOpen -or [Windows.Forms.Application]::OpenForms.Count -gt 1) { return }
+    if ($script:ReviewPromptDue) {
+        $script:ReviewPromptDue = $false
+        Invoke-UiAction 'Previous workday' { Show-PendingReviews }
+        return
+    }
     Test-EndOfDayAlert
 }
 
@@ -2351,6 +2621,10 @@ function Request-EndWorkday {
         -Message "$hours hours of active work will be saved to your work history. You can still edit idle periods today, and the history will update." `
         -PrimaryText 'End Workday' -SecondaryText 'Cancel'
     if (-not $confirmed) { return }
+    # The confirmation runs a nested message loop: midnight can roll the day over (the old day is then
+    # completed by the rollover) and input can start a new one while it is open. Only end the day the
+    # user was asked about, never the one that replaced it.
+    if (-not [object]::ReferenceEquals($script:State, $s) -or $s.Ended) { Update-Display; return }
     Complete-Workday -Reason 'Ended by user' -At (Get-Date)
     Update-Display
 }
@@ -2915,14 +3189,15 @@ try {
     $script:Timer = [Windows.Forms.Timer]::new()
     $script:Timer.Interval = 1000
     $script:Timer.Add_Tick({
-        if ($script:ShuttingDown) { return }
+        # A modal dialog runs a nested message loop that keeps delivering ticks; never re-enter a tick.
+        if ($script:ShuttingDown -or $script:TickRunning) { return }
         try {
-            Invoke-Tick
-            if ($script:ReviewPromptDue) {
-                # Shown after the tick's work is finished so the dialog never interrupts a state update.
-                $script:ReviewPromptDue = $false
-                Invoke-UiAction 'Previous workday' { Show-PendingReviews }
-            }
+            $script:TickRunning = $true
+            try { Invoke-Tick } finally { $script:TickRunning = $false }
+            if (-not $script:BarMoving) { Update-BarBounds }
+            # Shown after the tick's work is finished so a dialog never interrupts a state update, and
+            # later ticks keep updating the bar while it is open.
+            Invoke-TickPrompts
         }
         catch {
             $script:LastTickError = $_.Exception.Message
