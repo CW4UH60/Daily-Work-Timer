@@ -1956,6 +1956,48 @@ function Save-PlannedHoursDefault {
     Save-Settings
 }
 
+function Show-PlannedHoursDialog {
+    # Keyboard-accessible way to change Planned Hours when the bar is too narrow to show its box.
+    $s = $script:State
+    $form = New-DialogForm -Title 'Planned Hours' -Width 380 -Height 236
+    $heading = New-Label 'How long is today''s workday?' 24 18 $script:Fonts.Heading
+    $caption = New-Label 'PLANNED HOURS' 24 62 $script:Fonts.Caption $script:Colors.Muted
+    $box = [Windows.Forms.NumericUpDown]::new()
+    $box.Bounds = New-Rect 24 84 110 28
+    $box.Font = $script:Fonts.Body
+    $box.DecimalPlaces = 2
+    $box.Increment = [decimal]0.25
+    $box.Minimum = [decimal]0.25
+    $box.Maximum = [decimal]24
+    $box.Value = [decimal]$s.PlannedWorkHours
+    $box.AccessibleName = 'Planned hours'
+    $box.AccessibleDescription = 'Planned length of today''s workday in hours, 0.25 to 24. New workdays start with the last value you chose.'
+    $preview = New-Label '' 24 124 $script:Fonts.Body $script:Colors.Muted 332 22
+    $updatePreview = {
+        $end = if ($s.TrackingStarted -and $null -ne $s.SessionStart) { ([DateTime]$s.SessionStart).AddHours([double]$box.Value) } else { $null }
+        $preview.Text = if ($null -eq $end) { 'Scheduled end appears once the timer starts.' }
+            elseif ($end.Date -gt ([DateTime]$s.SessionStart).Date) { 'Scheduled end: {0} (next day)' -f (Format-Time $end 'HH:mm') }
+            else { 'Scheduled end: {0}' -f (Format-Time $end 'HH:mm') }
+    }
+    & $updatePreview
+    $box.Add_ValueChanged($updatePreview)
+    $ok = New-Button 'Apply' 146 176 110 38 'Primary'; $ok.DialogResult = [Windows.Forms.DialogResult]::OK
+    $cancel = New-Button 'Cancel' 264 176 92 38; $cancel.DialogResult = [Windows.Forms.DialogResult]::Cancel
+    $form.Controls.AddRange(@($heading, $caption, $box, $preview, $ok, $cancel))
+    $form.AcceptButton = $ok
+    $form.CancelButton = $cancel
+    $form.ActiveControl = $box
+    try {
+        if ((Show-Modal $form) -ne [Windows.Forms.DialogResult]::OK) { return }
+        $hours = [double]$box.Value
+    }
+    finally { $form.Dispose() }
+    # Only apply to the day the dialog was opened for (the day can roll over while it is open).
+    if (-not [object]::ReferenceEquals($script:State, $s)) { return }
+    Set-PlannedWorkHours -Hours $hours
+    Save-PlannedHoursDefault -Hours $hours
+}
+
 function Show-EndOfDayAlert {
     # Returns both the button result and the selected snooze duration.
     param([Parameter(Mandatory)][DateTime]$ScheduledEnd)
@@ -2046,7 +2088,7 @@ function Test-EndOfDayAlert {
             # Reuse the normal end-of-day confirmation/workflow, so history is saved consistently.
             # Only for the same workday the alert was raised for (the day can roll over while it is open).
             if ([object]::ReferenceEquals($script:State, $s)) { Request-EndWorkday }
-            if (-not $script:State.Ended) {
+            if ([object]::ReferenceEquals($script:State, $s) -and -not $s.Ended) {
                 # The confirmation was cancelled: treat it as a 5-minute snooze instead of re-alerting every tick.
                 $script:EodAlertSnoozedUntil = (Get-Date).AddMinutes(5)
                 $script:EodAlertForEnd = $scheduledEnd
@@ -2218,6 +2260,7 @@ function Initialize-MainWindow {
 
     # Planned duration and scheduled end groups.
     $plannedGroup = New-MovableBarGroup 170
+    $ui.PlannedGroup = $plannedGroup
     $plannedCaption = New-Label 'PLANNED HOURS' 8 13 $f.BarCaption $c.HeaderMuted
     $ui.PlannedHours = [Windows.Forms.NumericUpDown]::new()
     $ui.PlannedHours.Bounds = New-Rect 8 39 88 30
@@ -2280,6 +2323,9 @@ function Initialize-MainWindow {
     $idleItem = $menu.Items.Add('Idle Periods')
     $historyItem = $menu.Items.Add('Work History')
     $editStartItem = $menu.Items.Add('Edit Start Time')
+    # Shown only when the bar is too narrow for the Planned Hours box (see Update-BarLayout).
+    $ui.PlannedMenuItem = $menu.Items.Add('Planned Hours...')
+    $ui.PlannedMenuItem.Add_Click({ Invoke-UiAction 'Planned hours' { Show-PlannedHoursDialog } })
     [void]$menu.Items.Add('-')
     $advancedItem = $menu.Items.Add('Advanced Tools')
     [void]$menu.Items.Add('-')
@@ -2295,6 +2341,7 @@ function Initialize-MainWindow {
         $hasPending = @(Get-PendingReviews).Count -gt 0
         $script:Ui.ReviewMenuItem.Visible = $hasPending
         $script:Ui.ReviewMenuSeparator.Visible = $hasPending
+        $script:Ui.PlannedMenuItem.Visible = -not $script:Ui.PlannedGroup.Visible
     })
     # Assign the menu to the button and explicitly open it on a left click, Enter, or Space.
     # (The Apps key and Shift+F10 open it from anywhere on the bar; see the form's KeyDown handler.)
@@ -2574,6 +2621,10 @@ function Request-EndWorkday {
         -Message "$hours hours of active work will be saved to your work history. You can still edit idle periods today, and the history will update." `
         -PrimaryText 'End Workday' -SecondaryText 'Cancel'
     if (-not $confirmed) { return }
+    # The confirmation runs a nested message loop: midnight can roll the day over (the old day is then
+    # completed by the rollover) and input can start a new one while it is open. Only end the day the
+    # user was asked about, never the one that replaced it.
+    if (-not [object]::ReferenceEquals($script:State, $s) -or $s.Ended) { Update-Display; return }
     Complete-Workday -Reason 'Ended by user' -At (Get-Date)
     Update-Display
 }
