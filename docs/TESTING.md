@@ -33,7 +33,7 @@ Invoke-Pester -Path .\tests -Output Detailed
 
 ## Security scan reports
 
-Security analysis of this repository, including the upcoming Daybreak scan report, is kept in `docs/security/`. To report a vulnerability, follow [SECURITY.md](../SECURITY.md) instead of opening a public issue.
+Security analysis of this repository, including the upcoming Daybreak scan report, will be published in `docs/security/`. To report a vulnerability, follow [SECURITY.md](../SECURITY.md) instead of opening a public issue.
 
 ## Manual Windows test checklist
 
@@ -136,7 +136,7 @@ Work Timer always keeps its data in `%APPDATA%\PowerShellPresenceWorkTimer`, and
    **Expected:** the bar stays where you drop it, still the full width of the screen, and stays on top of the other window.
 7. Click **⋯** at the right end of the bar.
 
-   **Expected:** a menu with **Idle Periods**, **Work History**, **Edit Start Time**, **Advanced Tools**, and **Close Work Timer**. On a screen about 1,370 pixels wide or more, there is no **Planned Hours...** and no **Fix Previous Workday...** item. Click **Idle Periods**, check that the **Idle Periods** window opens, and close it. Do the same for **Work History** and **Advanced Tools**. Don't choose **Close Work Timer** yet.
+   **Expected:** a menu with **Idle Periods**, **Work History**, **Edit Start Time**, **Advanced Tools**, and **Close Work Timer**. There is no **Planned Hours...** item, because the Planned Hours box is visible, and no **Fix Previous Workday...** item, because no earlier day needs review. Click **Idle Periods**, check that the **Idle Periods** window opens, and close it. Do the same for **Work History** and **Advanced Tools**. Don't choose **Close Work Timer** yet.
 8. Click **Pause Timer**, wait 10 seconds, and note **SCHEDULED END**. Then click **Resume Timer**.
 
    **Expected:** while paused, the status is **Paused** and the button reads **Resume Timer**. **SCHEDULED END** does not change when you pause or resume.
@@ -223,7 +223,7 @@ Change the resolution in **Settings → System → Display → Display resolutio
     **Expected:** **PLANNED HOURS** and **SCHEDULED END** are hidden too. The Work Timer group, the hours, the buttons, and **⋯** remain.
 26. Still at the narrow size, click **⋯ → Planned Hours...**.
 
-    **Expected:** a **Planned Hours** window asks **How long is today's workday?**, with the cursor in the hours box showing **6.75** and a line reading `Scheduled end: HH:mm`. Type `6` and press **Tab**. **Expected:** the line changes to the start time plus 6 hours. Press **Esc**. **Expected:** the window closes and nothing changes. Open **⋯ → Planned Hours...** again, type `6`, and press **Enter**.
+    **Expected:** a **Planned Hours** window asks **How long is today's workday?**, with the cursor in the hours box showing **6.75** and a line reading `Scheduled end: HH:mm`. Select the box's text, type `6`, and press **Tab**. **Expected:** the line changes to the start time plus 6 hours. Press **Esc**. **Expected:** the window closes and nothing changes. Open **⋯ → Planned Hours...** again, select the box's text, type `6`, and press **Enter**.
 27. Return to your normal resolution.
 
     **Expected:** every group is back and the buttons are again at the far right. **PLANNED HOURS** is **6.00**, and **SCHEDULED END** matches it. **⋯** no longer shows **Planned Hours...**. Running the step 15 command shows `PlannedWorkHours` with the value 6 in both files.
@@ -235,7 +235,7 @@ Change the resolution in **Settings → System → Display → Display resolutio
     **Expected:** it fills the full width of that monitor and stays at the height where you dropped it. Then disconnect or disable the second monitor. **Expected:** within about a second the bar is back on the remaining screen.
 30. Optional: set **Display → Scale** to 125% or 150%, sign out and back in, and start Work Timer (step 4 command).
 
-    **Expected:** the buttons are visible at the right, and lower-priority groups are hidden if the bar is too narrow. Set the scale back and sign out and in again. Changing the scale while Work Timer is running needs a restart of Work Timer; that is expected.
+    **Expected:** the buttons are visible at the right, and lower-priority groups are hidden if the bar is too narrow. Set the scale back, sign out and in again, and start Work Timer (step 4 command) before Part F. Changing the scale while Work Timer is running needs a restart of Work Timer; that is expected.
 
 ### Part F: Keyboard and Narrator
 
@@ -341,7 +341,7 @@ The reminder appears from 15 minutes before **Scheduled End**. Setting Planned H
 56. Look at the line under the status again.
 
     **Expected:** it reads **Saved to Excel** in grey. The pointer is an arrow over it, and clicking it does nothing. The tooltip reads "History is saved to Work History.xlsx". **⋯** no longer shows **Fix Previous Workday...**.
-57. If Microsoft Excel is installed: click **⋯ → Work History → Open in Excel**, and close **Work History** while leaving Excel open. Then click **⋯ → Idle Periods → Add Period**, and close **Idle Periods**.
+57. If Microsoft Excel is installed: click **⋯ → Work History → Open in Excel**, and close **Work History** while leaving Excel open. Then click **⋯ → Idle Periods**, click **Add Period** (the suggested times are fine), and close **Idle Periods**.
 
     **Expected:** the message reads **Excel file open** in amber, and its tooltip reads "Work History.xlsx is open elsewhere - it will update when closed." Close Excel. **Expected:** within about 30 seconds it reads **Saved to Excel** again.
 
@@ -359,7 +359,7 @@ Do this on another day, around midnight, as its own run with Part A before it an
 ### Part K: Put your real data back
 
 60. If any step failed and `%APPDATA%\PowerShellPresenceWorkTimer\errors.log` exists, open it in Notepad. Copy **only** the lines from around the time of the failure into your report. Each line starts with the date and time. Before sharing them, replace your user name, computer name, and any folder paths with placeholders such as `<user>` and `<path>`. Do not attach the whole file. If the problem might be a security issue, don't put it in a public issue; report it privately as described in [SECURITY.md](../SECURITY.md).
-61. Click **⋯ → Close Work Timer**. Because the workday has ended, it closes without asking.
+61. Click **⋯ → Close Work Timer**, and click **Close** if asked (for example, after Part J).
 62. In PowerShell, copy and run. This moves the test data aside rather than deleting it, and then moves your original data back:
 
     ```powershell
