@@ -11,8 +11,9 @@ A local, presence-aware desktop work timer for Windows. **Work Timer** starts tr
 - **Accurate active-time calculation:** Active time is the workday elapsed time minus the union of inactive periods, preventing overlap from being counted twice.
 - **Editable inactive periods:** Review, add, modify, or remove manual, idle, paused, offline, sleep, and post-workday intervals.
 - **Pause and end controls:** Pause/resume the timer or explicitly end the workday.
-- **Always-on-top timer bar:** A full-width bar shows status, active hours, the next-tenth-hour countdown, Planned Hours, Scheduled End, start time, inactive time, and presence; less frequent tools are in an ellipsis (**⋯**) menu.
-- **Planned Hours and Scheduled End:** Set how long today's workday is planned to be (0.25–24 hours, default 8.00); Work Timer shows the resulting scheduled end time.
+- **Always-on-top timer bar:** A bar that spans the screen it is on. It shows status, active hours, the next-tenth-hour countdown, Planned Hours, Scheduled End, start time, inactive time, and presence. It adapts to the screen's width, and less frequent tools are in an ellipsis (**⋯**) menu.
+- **Planned Hours and Scheduled End:** Set how long today's workday is planned to be (0.25–24 hours). Work Timer shows the resulting scheduled end time and remembers your last choice for new days (8.00 until you change it).
+- **Keyboard and screen-reader support:** The bar's controls can be reached with Tab, and they have names and descriptions for Narrator and other screen readers.
 - **End-of-day reminder:** From 15 minutes before Scheduled End, a reminder asks you to end the workday or snooze it for 5–50 minutes.
 - **Sleep and restart recovery:** Detects sleep/hibernate gaps and asks whether a period while the app was closed should count as work or be excluded.
 - **Daily history:** Browse, filter, and edit prior workdays; incomplete days can be reviewed and corrected.
@@ -78,29 +79,50 @@ All periods remain editable, and totals are recalculated after each change.
 
 ### Main window
 
-The main window is an always-on-top bar that spans the width of the primary screen. It opens vertically centred on that screen; drag its title bar to move it up or down. From left to right it shows:
+The main window is an always-on-top bar that spans the width of the screen it is on, without covering the taskbar. It opens vertically centred on the primary screen. Drag its title bar to move it up or down, or onto another monitor. When you let go, it fits the full width of that monitor. Within about a second it also adjusts to changes in screen resolution, to monitors being added or removed, and to the taskbar moving. If you change the Windows display scale (for example from 100% to 150%), restart Work Timer.
+
+From left to right the bar shows:
 
 | Area | What it shows |
 | --- | --- |
-| **Status** | Waiting for activity, Tracking, Paused, Idle - not counting, or Workday complete, plus a status line underneath (for example, a pending-review or Excel-export notice). |
+| **Work Timer** | The status (Waiting for activity, Tracking, Paused, Idle - not counting, or Workday complete) and a short message below it. Hover over a message to see the full text. The messages are explained after this table. |
 | **Hours active** | Active hours rounded to one decimal place, with the exact duration below. |
 | **Countdown** | Time until active time reaches the next 0.1 hour, with a progress bar. |
-| **Planned Hours** | Editable planned length of today's workday, from 0.25 to 24 hours. The arrows change it by 0.25; you can also type a value. Default: 8.00. |
-| **Scheduled End** | Start time plus Planned Hours, as `HH:mm`. Pauses and idle periods do not move it. If it falls after midnight, it reads, for example, `01:30 (next day)`, but the workday still closes at midnight (see below). Shows `-` until the workday starts. |
+| **Planned Hours** | Editable planned length of today's workday, from 0.25 to 24 hours. The arrows change it by 0.25. You can also type a value and press Tab or Enter. |
+| **Scheduled End** | Start time plus Planned Hours, as `HH:mm`. Pauses and idle periods do not move it. If it falls after midnight, it reads, for example, `01:30 +1d`, and hovering shows `Scheduled end: 01:30 (next day)`. The workday still closes at midnight (see [End-of-day reminder](#end-of-day-reminder)). Shows `-` until the workday starts. |
 | **Started / Inactive / Presence** | Workday start time, total inactive time, and whether you are currently active or away. |
 | **Pause Timer / End Workday** | Pause or resume tracking (the button reads **Resume Timer** while paused); end the workday and save it to history. |
-| **⋯** | Menu with **Idle Periods**, **Work History**, **Edit Start Time**, **Advanced Tools**, and **Close Work Timer**. |
+| **⋯** | Menu with **Idle Periods**, **Work History**, **Edit Start Time**, **Advanced Tools**, and **Close Work Timer**. Two more items appear only when needed: **Fix Previous Workday...**, at the top, and **Planned Hours...**. Both are explained below. |
 
-Planned Hours is saved with today's workday, so it survives closing and reopening Work Timer on the same day. A new day, or **Reset Today**, starts again at 8.00.
+The message under the status is one of:
+
+| Message | Meaning |
+| --- | --- |
+| **Saved to Excel** | Normal. History is saved to `Work History.xlsx`. |
+| **Fix previous day** (amber) | A previous workday was never ended. Click the message, or choose **⋯ → Fix Previous Workday...**, to enter when you stopped. |
+| **Excel file open** (amber) | `Work History.xlsx` is open in another program. It updates once the file is closed. |
+| **Timer problem** (red) | Something went wrong. Hover to read the problem, and see [I need diagnostic details](#i-need-diagnostic-details). |
+
+**On narrower screens**, the bar hides groups so that **Hours active**, **Pause Timer**, **End Workday**, and **⋯** always fit. It hides them in this order: Started/Inactive/Presence, then the countdown, then Planned Hours, then Scheduled End, then the Work Timer status group. They come back when the screen is wide enough again. At 100% scale, the whole bar needs a screen about 1,370 pixels wide. When the Planned Hours box is hidden, use **⋯ → Planned Hours...** instead. It opens a small window with the same 0.25–24 box and a preview of the new Scheduled End. Press Enter or click **Apply** to save, or press Esc to cancel.
+
+**Planned Hours is remembered.** The value is saved with today's workday, so it survives closing and reopening Work Timer on the same day. Your last choice is also saved as the default for new workdays, which start with it after midnight, after **Reset Today**, or on the first run of a day. The default is 8.00 until you change it. If a saved value is missing, not a number, or outside 0.25–24, Work Timer ignores it without losing the rest of the day or your other settings: today's value falls back to your default, and the default falls back to 8.00.
+
+### Keyboard and screen readers
+
+- **Tab** and **Shift+Tab** move between Planned Hours, Pause Timer, End Workday, and **⋯**.
+- With **⋯** focused, **Enter** or **Space** opens its menu with the first item selected. Use the arrow keys and Enter to choose, and Esc to close.
+- The **Apps** (menu) key or **Shift+F10** opens the **⋯** menu from anywhere on the bar, except inside the Planned Hours box, where it opens the box's own Cut/Copy/Paste menu.
+- **Ctrl+Shift+A** opens Advanced Tools.
+- Planned Hours, Pause/Resume, End Workday, and **⋯** have names and descriptions for Narrator and other screen readers. **⋯** is announced as "More options", a menu button. Hovering over the Scheduled End time shows its full text, such as `Scheduled end: 01:30 (next day)`.
 
 ### End-of-day reminder
 
-From 15 minutes before **Scheduled End**, while the workday is open, Work Timer shows a **Scheduled end is approaching** reminder above the bar. The reminder appears even when the timer is paused or idle, because Scheduled End is a clock time, not an amount of active work. Choose one of:
+From 15 minutes before **Scheduled End**, while the workday is open, Work Timer shows a **Scheduled end is approaching** reminder above the bar. The reminder appears even when the timer is paused or idle, because Scheduled End is a clock time, not an amount of active work. The bar keeps updating behind it. If another Work Timer window is open, such as Work History, the reminder waits until you close that window. Choose one of:
 
-- **End Workday** (or press Enter) — opens the usual **End today's workday?** confirmation. If you cancel that confirmation, the reminder appears again straight away.
+- **End Workday** (or press Enter) — opens the usual **End today's workday?** confirmation. If you click **Cancel** there, the reminder is snoozed for 5 minutes.
 - **Snooze** (or press Esc) — hides the reminder for the selected time: 5 (default), 10, 20, 30, 40, or 50 minutes. When it runs out, the reminder appears again, and it keeps repeating until you end the workday.
 
-The reminder only appears while that day's workday is open, and a workday never runs past midnight: if you haven't ended it by then, Work Timer closes it and marks it for review (see [Usage Notes](#usage-notes)). A Scheduled End marked `(next day)` therefore gets no reminder after midnight. For example, if you start at 18:00 with 8 Planned Hours, Scheduled End reads `02:00 (next day)`, but the 01:45 reminder never appears. End the workday yourself before midnight.
+The reminder only appears while that day's workday is open, and a workday never runs past midnight. If you haven't ended it by then, Work Timer closes it, marks it for review (see [Usage Notes](#usage-notes)), and closes any open reminder. A Scheduled End marked `+1d` therefore gets no reminder after midnight. For example, if you start at 18:00 with 8 Planned Hours, Scheduled End reads `02:00 +1d`, but the 01:45 reminder never appears. End the workday yourself before midnight.
 
 Changing Planned Hours, or restarting Work Timer, clears any snooze, so the reminder appears again straight away if you are already inside the 15-minute window.
 
@@ -127,7 +149,7 @@ Work Timer stores data under:
 | File | Purpose |
 | --- | --- |
 | `state.json` | Current in-progress workday, including its Planned Hours (`PlannedWorkHours`). |
-| `settings.json` | User settings, including idle threshold. |
+| `settings.json` | User settings: the idle threshold and the Planned Hours default for new workdays (`PlannedWorkHours`). |
 | `work-history.json` | Primary saved work-history data. |
 | `work-history.json.bak` | Backup retained during atomic history writes. |
 | `Work History.xlsx` | Generated spreadsheet log. |
@@ -167,7 +189,7 @@ Close `Work History.xlsx` in Excel or any application that has locked it. Work T
 
 ### I need to correct a prior day
 
-Open **⋯ → Work History**, select the record, and choose **Edit Day**. For a day that was not ended before rollover, follow the prompted review workflow.
+Open **⋯ → Work History**, select the record, and choose **Edit Day**. For a day that was not ended before midnight, Work Timer prompts you when you start working the next day. Later, click **Fix previous day** on the bar or choose **⋯ → Fix Previous Workday...**.
 
 ### I need diagnostic details
 
