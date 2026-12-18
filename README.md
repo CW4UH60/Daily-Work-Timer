@@ -86,7 +86,7 @@ The main window is an always-on-top bar that spans the width of the primary scre
 | **Hours active** | Active hours rounded to one decimal place, with the exact duration below. |
 | **Countdown** | Time until active time reaches the next 0.1 hour, with a progress bar. |
 | **Planned Hours** | Editable planned length of today's workday, from 0.25 to 24 hours. The arrows change it by 0.25; you can also type a value. Default: 8.00. |
-| **Scheduled End** | Start time plus Planned Hours, as `HH:mm`. Pauses and idle periods do not move it. If it falls after midnight, it reads, for example, `01:30 (next day)`. Shows `-` until the workday starts. |
+| **Scheduled End** | Start time plus Planned Hours, as `HH:mm`. Pauses and idle periods do not move it. If it falls after midnight, it reads, for example, `01:30 (next day)`, but the workday still closes at midnight (see below). Shows `-` until the workday starts. |
 | **Started / Inactive / Presence** | Workday start time, total inactive time, and whether you are currently active or away. |
 | **Pause Timer / End Workday** | Pause or resume tracking (the button reads **Resume Timer** while paused); end the workday and save it to history. |
 | **⋯** | Menu with **Idle Periods**, **Work History**, **Edit Start Time**, **Advanced Tools**, and **Close Work Timer**. |
@@ -99,6 +99,8 @@ From 15 minutes before **Scheduled End**, while the workday is open, Work Timer 
 
 - **End Workday** (or press Enter) — opens the usual **End today's workday?** confirmation. If you cancel that confirmation, the reminder appears again straight away.
 - **Snooze** (or press Esc) — hides the reminder for the selected time: 5 (default), 10, 20, 30, 40, or 50 minutes. When it runs out, the reminder appears again, and it keeps repeating until you end the workday.
+
+The reminder only appears while that day's workday is open, and a workday never runs past midnight: if you haven't ended it by then, Work Timer closes it and marks it for review (see [Usage Notes](#usage-notes)). A Scheduled End marked `(next day)` therefore gets no reminder after midnight. For example, if you start at 18:00 with 8 Planned Hours, Scheduled End reads `02:00 (next day)`, but the 01:45 reminder never appears. End the workday yourself before midnight.
 
 Changing Planned Hours, or restarting Work Timer, clears any snooze, so the reminder appears again straight away if you are already inside the 15-minute window.
 

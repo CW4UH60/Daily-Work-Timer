@@ -59,7 +59,7 @@ Record Windows version, PowerShell version, test date, scenarios exercised, and 
 
 This is a step-by-step script for testing the main-window bar, **Planned Hours**, **Scheduled End**, and the end-of-day reminder. You don't need to know PowerShell to follow it: copy each command exactly, and compare what you see with the **Expected** text. Allow about 45 minutes, plus waiting time if you wait out the longer snoozes.
 
-Work Timer always keeps its data in `%APPDATA%\PowerShellPresenceWorkTimer`, and this test writes to that folder. Part A moves your real data aside first and Part G puts it back. **Do not skip either part.**
+Work Timer always keeps its data in `%APPDATA%\PowerShellPresenceWorkTimer`, and this test writes to that folder. The safest way to run it is signed in to a separate Windows test account that has never used Work Timer. If you use your own account, Part A moves your real data aside first and Part G puts it back. **Do not skip either part**: they are harmless in a test account.
 
 ### What you need
 
@@ -67,22 +67,36 @@ Work Timer always keeps its data in `%APPDATA%\PowerShellPresenceWorkTimer`, and
 - PowerShell 7.2 or later. To check, open **PowerShell 7** from the Start menu and run `pwsh --version`.
 - A copy of this repository. In these steps it is at `C:\Path\To\Daily-Work-Timer`; use your own path instead.
 - A clock you can see, such as the Windows taskbar clock. Times in Work Timer are 24-hour (`HH:mm`).
+- Enough time to finish before midnight. At midnight Work Timer closes an unfinished day and marks it for review, which ends the reminder test and resets Planned Hours to 8.00.
 
 ### Part A: Move your real data aside
 
-1. If Work Timer is running, close it: click **⋯** at the right of the bar, choose **Close Work Timer**, and click **Close** if asked. On an older version without **⋯**, close its window.
+1. If Work Timer is running, close it: click **⋯** at the right of the bar, choose **Close Work Timer**, and click **Close** if asked. On an older version without **⋯**, close its window. Also close `Work History.xlsx` if it is open in Excel.
 2. Open **PowerShell 7** from the Start menu.
 3. Copy and run:
 
    ```powershell
    $data = Join-Path $env:APPDATA 'PowerShellPresenceWorkTimer'
    $backup = "$data.before-test"
-   if (Test-Path $backup) { Write-Warning "A backup already exists at $backup. Stop here: restore or move it before testing." }
-   elseif (Test-Path $data) { Move-Item -Path $data -Destination $backup; "Your data was moved to $backup" }
-   else { 'No existing Work Timer data. Nothing to back up.' }
+   if (Test-Path -LiteralPath $backup) {
+       Write-Warning "STOP: a backup already exists at $backup. Restore or move it before testing."
+   }
+   elseif (-not (Test-Path -LiteralPath $data)) {
+       'No existing Work Timer data. Nothing to back up.'
+   }
+   else {
+       try {
+           Move-Item -LiteralPath $data -Destination $backup -ErrorAction Stop
+           if ((Test-Path -LiteralPath $backup) -and -not (Test-Path -LiteralPath $data)) { "BACKUP OK: your data was moved to $backup" }
+           else { Write-Warning 'BACKUP FAILED: the data folder did not move. Do not start Work Timer.' }
+       }
+       catch { Write-Warning "BACKUP FAILED: $($_.Exception.Message) Do not start Work Timer." }
+   }
    ```
 
-   **Expected:** one of the two plain messages. Write down which one you saw: you need it in Part G. If you see the warning, stop and ask the person who gave you this test.
+   **Expected:** either **BACKUP OK** or **No existing Work Timer data**. Write down which one you saw: you need it in Part G.
+
+   If you see **STOP** or **BACKUP FAILED** instead, stop here and do not start Work Timer. Your data has not moved. The usual cause is Work Timer still running (check the taskbar) or `Work History.xlsx` still being open. Close it and run step 3 again, or ask the person who gave you this test.
 
 ### Part B: Start Work Timer and check the bar
 
@@ -165,17 +179,22 @@ The reminder appears from 15 minutes before **Scheduled End**. Setting Planned H
     **Expected:** exactly **5 minutes**, **10 minutes**, **20 minutes**, **30 minutes**, **40 minutes**, **50 minutes**.
 19. Leave **5 minutes** selected, click **Snooze**, and write down the time.
 
-    **Expected:** the reminder closes. It does **not** come back within the first 4 minutes, and it **does** come back about 5 minutes after you snoozed. Wait the full 5 minutes for this step.
-20. To bring the reminder back straight away for the next choices, use this shortcut, which works because changing Planned Hours clears the snooze: click the **up** arrow once (0.50). If the reminder does not appear within a few seconds, click the **down** arrow once (0.25).
+    **Expected:** the reminder closes. It does **not** come back within the first 4 minutes, and it **does** come back about 5 minutes after you snoozed. Wait the full 5 minutes. Leave the reminder open: step 21 starts from it.
+20. Use this step whenever the next step needs the reminder and it is **not** on screen. It works because changing Planned Hours clears any snooze. Type the values; don't use the arrow buttons for this.
+    1. Click in the **PLANNED HOURS** box, select its text, type `8`, and press **Tab**. **Expected:** **8.00**, **SCHEDULED END** is **STARTED** plus 8 hours, and no reminder appears.
+    2. Select the text again, type `0.25`, and press **Tab**. **Expected:** the reminder appears within about a second.
 21. Repeat for **10**, **20**, **30**, **40**, and **50 minutes**. For each one:
-    1. Bring the reminder up, using step 20 if needed.
+    1. Start with the reminder open. After step 19, or after a full wait, it is already open. Otherwise, use step 20.
     2. Choose the duration in **SNOOZE FOR**, click **Snooze**, and write down the time.
-    3. **Expected:** the reminder does not come back for at least 2 minutes. Write "short check" in the Notes column.
-    4. If you have time, wait the full duration instead. **Expected:** the reminder comes back about that many minutes after you snoozed. Write "full wait" in Notes. A release candidate should have at least one of 20–50 minutes tested with a full wait.
-22. Bring the reminder up (step 20) and press **Esc**.
+    3. Then do one of these:
+       - **Short check:** wait 2 minutes. **Expected:** the reminder does not come back. Write "short check" in the Notes column, then use step 20 to bring the reminder back for the next duration.
+       - **Full wait:** wait the whole duration. **Expected:** the reminder comes back about that many minutes after you snoozed. Write "full wait" in Notes, and go straight on to the next duration with it.
 
-    **Expected:** the same as clicking **Snooze** with the selected duration.
-23. Bring the reminder up (step 20), click **Snooze**, then restart Work Timer as in steps 14 and 16.
+    A release candidate should have at least one of 20–50 minutes tested with a full wait.
+22. With the reminder open and **5 minutes** selected, press **Esc**.
+
+    **Expected:** the reminder closes, just as if you had clicked **Snooze**. It does not come back within 2 minutes. Then use step 20 to bring the reminder back.
+23. With the reminder open, click **Snooze**, then restart Work Timer as in steps 14 and 16.
 
     **Expected:** the reminder appears again straight after the restart, because a snooze is not remembered after closing. Leave it open for Part F.
 
@@ -196,24 +215,37 @@ The reminder appears from 15 minutes before **Scheduled End**. Setting Planned H
 
 ### Part G: Put your real data back
 
-28. If any step failed, first copy `%APPDATA%\PowerShellPresenceWorkTimer\errors.log` somewhere safe to attach to your report.
+28. If any step failed and `%APPDATA%\PowerShellPresenceWorkTimer\errors.log` exists, open it in Notepad. Copy **only** the lines from around the time of the failure into your report. Each line starts with the date and time. Before sharing them, replace your user name, computer name, and any folder paths with placeholders such as `<user>` and `<path>`. Do not attach the whole file. If the problem might be a security issue, don't put it in a public issue; report it privately as described in [SECURITY.md](../SECURITY.md).
 29. Click **⋯ → Close Work Timer**. Because the workday has ended, it closes without asking.
-30. In PowerShell, copy and run:
+30. In PowerShell, copy and run. This moves the test data aside rather than deleting it, and then moves your original data back:
 
     ```powershell
     $data = Join-Path $env:APPDATA 'PowerShellPresenceWorkTimer'
     $backup = "$data.before-test"
-    if (Test-Path $backup) {
-        if (Test-Path $data) { Remove-Item -Path $data -Recurse -Force }
-        Move-Item -Path $backup -Destination $data
-        'Your original Work Timer data is back.'
+    $testData = "$data.test-" + (Get-Date -Format 'yyyyMMdd-HHmmss')
+    try {
+        if (Test-Path -LiteralPath $data) {
+            Move-Item -LiteralPath $data -Destination $testData -ErrorAction Stop
+            if (Test-Path -LiteralPath $data) { throw 'The test data folder did not move.' }
+            "Test data moved to $testData"
+        }
+        if (Test-Path -LiteralPath $backup) {
+            Move-Item -LiteralPath $backup -Destination $data -ErrorAction Stop
+            if ((Test-Path -LiteralPath $data) -and -not (Test-Path -LiteralPath $backup)) { 'RESTORE OK: your original Work Timer data is back.' }
+            else { throw 'The original data did not move back.' }
+        }
+        else { 'No backup to restore (Part A found no existing data).' }
     }
-    else { "No backup found at $backup. Nothing was deleted." }
+    catch { Write-Warning "RESTORE FAILED: $($_.Exception.Message) Do not start Work Timer. Your original data is still in $backup" }
     ```
 
-    **Expected:** if Part A said "Your data was moved", you see **Your original Work Timer data is back.**
+    **Expected:**
+    - If Part A said **BACKUP OK**, you see **RESTORE OK**.
+    - If Part A said **No existing Work Timer data**, you see **No backup to restore**.
 
-    If Part A said "No existing Work Timer data", you see **No backup found**. The folder left behind holds only test data. To remove it, run `Remove-Item -Path (Join-Path $env:APPDATA 'PowerShellPresenceWorkTimer') -Recurse -Force`. Run that command **only** in this case.
+    If you see **RESTORE FAILED**, do not start Work Timer, and ask for help. Nothing has been deleted: your original data is in the `PowerShellPresenceWorkTimer.before-test` folder.
+
+    The test data is kept in a folder named `PowerShellPresenceWorkTimer.test-` followed by the date and time. Once you have seen **RESTORE OK** or **No backup to restore**, you can delete that folder in File Explorer. To find it, type `%APPDATA%` in the File Explorer address bar.
 
 ### Record your results
 

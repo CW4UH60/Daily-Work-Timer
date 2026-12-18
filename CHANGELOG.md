@@ -10,8 +10,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 - Initial GitHub repository structure, dependency-free PowerShell parser validation, GitHub Actions workflow, contributor guidance, security-reporting guidance, and issue templates.
 - **Planned Hours** on the main window: the planned length of today's workday, 0.25–24 hours, changed by 0.25 with the arrows or typed (default 8.00). It is saved in `state.json` as `PlannedWorkHours` and resets to 8.00 for each new day (#5).
-- **Scheduled End** on the main window: start time plus Planned Hours, not moved by pauses or idle time, marked `(next day)` when it falls after midnight (#5).
-- **End-of-day reminder** from 15 minutes before Scheduled End: end the workday, or snooze for 5, 10, 20, 30, 40, or 50 minutes. It repeats after each snooze until the workday is ended (#5).
+- **Scheduled End** on the main window: start time plus Planned Hours, not moved by pauses or idle time, marked `(next day)` when it falls after midnight. The workday still closes at midnight, so no reminder appears after midnight (#5).
+- **End-of-day reminder** from 15 minutes before Scheduled End: end the workday, or snooze for 5, 10, 20, 30, 40, or 50 minutes. It repeats after each snooze while that day's workday is open: until you end it, or until midnight, when an unfinished day is closed and marked for review (#5).
 
 ### Changed
 
