@@ -167,30 +167,34 @@ Describe 'Planned hours persistence (Save-State / Read-State)' {
         $global:State.PlannedWorkHours | Should -Be $Value
     }
 
-    It 'falls back to 8 for out-of-range value <Value>' -ForEach @(
-        @{ Value = 0 }
-        @{ Value = 0.1 }
-        @{ Value = 0.24 }
-        @{ Value = 24.01 }
-        @{ Value = 25 }
-        @{ Value = -4 }
+    # A replacement day also has 8 planned hours, so "PlannedWorkHours is 8" alone cannot tell a
+    # per-field fallback from a whole-state reset. These cases also require the saved day to survive.
+    It 'falls back to 8 for <Label> and keeps the rest of the day' -ForEach @(
+        @{ Label = 'out-of-range value 0'; Value = 0 }
+        @{ Label = 'out-of-range value 0.1'; Value = 0.1 }
+        @{ Label = 'out-of-range value 0.24'; Value = 0.24 }
+        @{ Label = 'out-of-range value 24.01'; Value = 24.01 }
+        @{ Label = 'out-of-range value 25'; Value = 25 }
+        @{ Label = 'out-of-range value -4'; Value = -4 }
+        @{ Label = 'a JSON null value'; Value = $null }
     ) {
-        Write-RawState @{ Version = 3; DateKey = '2026-07-03'; PlannedWorkHours = $Value; Periods = @() }
+        Write-RawState @{
+            Version = 3; DateKey = '2026-07-03'; RecordId = 'keep-invalid-hours-day'; TrackingStarted = $true
+            SessionStart = '2026-07-03T08:00:00.0000000'; LastSampleTime = '2026-07-03T10:00:00.0000000'
+            PlannedWorkHours = $Value; Periods = @()
+        }
 
         Read-State
 
         $global:State.PlannedWorkHours | Should -Be 8
+        $global:State.RecordId | Should -Be 'keep-invalid-hours-day' -Because 'an invalid planned-hours value must not reset the day'
+        $global:State.TrackingStarted | Should -BeTrue
+        $global:StartupWarnings.Count | Should -Be 0 -Because 'the state file is otherwise valid'
     }
 
-    It 'falls back to 8 for a JSON null value' {
-        Write-RawState @{ Version = 3; DateKey = '2026-07-03'; PlannedWorkHours = $null; Periods = @() }
-
-        Read-State
-
-        $global:State.PlannedWorkHours | Should -Be 8
-    }
-
-    It 'ends up with 8 planned hours for a non-numeric value' {
+    It 'ends up with 8 planned hours for a non-numeric value (resulting value only)' {
+        # Checks only the resulting value. Today it gets there through the whole-state reset (see the
+        # skipped test below, which is the real regression check and is tied to the source fix).
         Write-RawState @{ Version = 3; DateKey = '2026-07-03'; PlannedWorkHours = 'eight'; Periods = @() }
 
         Read-State
@@ -293,6 +297,31 @@ Describe 'Test-EndOfDayAlert gating' {
         Mock Show-EndOfDayAlert { [pscustomobject]@{ Result = [Windows.Forms.DialogResult]::No; SnoozeMinutes = 10 } }
         Mock Request-EndWorkday { }
         Mock Update-Display { }
+    }
+
+    Context 'the 15-minute cutoff, at a fixed clock' {
+        BeforeEach {
+            $scheduledEnd = [DateTime]'2026-07-03T16:00:00'
+            $global:State = New-PlannedState -Start ([DateTime]'2026-07-03T08:00:00') -Hours 8
+        }
+
+        It 'shows the alert exactly 15 minutes before the scheduled end' {
+            $now = $scheduledEnd.AddMinutes(-15)
+            Mock Get-Date ([scriptblock]::Create("[DateTime]::new($($now.Ticks))"))
+
+            Test-EndOfDayAlert
+
+            Should -Invoke Show-EndOfDayAlert -Exactly 1
+        }
+
+        It 'does not show the alert 15 minutes and 1 second before the scheduled end' {
+            $now = $scheduledEnd.AddMinutes(-15).AddSeconds(-1)
+            Mock Get-Date ([scriptblock]::Create("[DateTime]::new($($now.Ticks))"))
+
+            Test-EndOfDayAlert
+
+            Should -Invoke Show-EndOfDayAlert -Exactly 0
+        }
     }
 
     Context 'the alert is not shown' {
