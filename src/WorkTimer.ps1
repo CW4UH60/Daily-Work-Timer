@@ -69,7 +69,6 @@ namespace PresenceWorkTimer.V4
         [DllImport("kernel32.dll")] private static extern IntPtr GetConsoleWindow();
         [DllImport("kernel32.dll")] private static extern uint GetConsoleProcessList(uint[] list, uint count);
         [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
-        [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int processId);
 
         // Tick count (ms since boot, 32-bit) of the last keyboard/mouse input. 0 on failure.
         public static uint GetLastInputTick()
@@ -116,8 +115,6 @@ namespace PresenceWorkTimer.V4
             if (GetConsoleProcessList(processes, (uint)processes.Length) > 1) return false;
             return ShowWindow(handle, 0);
         }
-
-        public static void AllowAnyForeground() { AllowSetForegroundWindow(-1); }
     }
 
     // Taskbar identity. Without its own AppUserModelID the window is grouped under PowerShell
@@ -284,7 +281,7 @@ $script:History = $null
 $script:MainForm = $null
 $script:Ui = @{}
 $script:Timer = $null
-$script:Mutex = $null
+$script:InstanceLock = $null
 $script:ActivateEvent = $null
 $script:ShuttingDown = $false
 $script:LastInputTick = [uint32]0
@@ -334,6 +331,8 @@ function Write-AppLog {
                 $line += ' | ' + ($ErrorRecord.InvocationInfo.PositionMessage -replace '\s+', ' ')
             }
         }
+        # Keep imported values and exception details within a single log entry.
+        $line = $line -replace '[\r\n\u0085\u2028\u2029]+', ' '
         [IO.File]::AppendAllText($script:ErrorLogPath, $line + [Environment]::NewLine, $script:Utf8)
     }
     catch { }
@@ -457,40 +456,39 @@ function Save-Settings {
 # ---------------------------------------------------------------------------
 
 function Initialize-SingleInstance {
-    # One instance per Windows user (the state file is per user, so two copies would conflict).
-    $bytes = [Text.Encoding]::UTF8.GetBytes("$($script:UserSid)|PresenceWorkTimer")
-    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).Substring(0, 20)
-    $mutexName = "Local\PresenceWorkTimer-$hash"
-    $eventName = "Local\PresenceWorkTimer-$hash-Activate"
-
-    [bool]$created = $false
-    $script:Mutex = [Threading.Mutex]::new($true, $mutexName, [ref]$created)
-    if (-not $created) {
-        $script:Mutex.Dispose()
-        $script:Mutex = $null
+    # Only one writer can hold the profile lock. A stale file is harmless after a crash.
+    $path = Join-Path $script:AppDirectory 'instance.lock'
+    try {
+        $owner = [IO.File]::Open($path, [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::Read)
+    }
+    catch [IO.IOException] {
+        # Only ERROR_SHARING_VIOLATION can indicate another running instance.
+        if (($_.Exception.GetBaseException().HResult -band 0xffff) -ne 32) { throw }
+        $reader = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
         try {
-            $existing = [Threading.EventWaitHandle]::OpenExisting($eventName)
-            try {
-                [PresenceWorkTimer.V4.Native]::AllowAnyForeground()
-                [void]$existing.Set()
-            }
-            finally { $existing.Dispose() }
+            $bytes = [byte[]]::new(16)
+            if ($reader.Read($bytes, 0, 16) -ne 16) { throw 'Work Timer is starting. Try again shortly.' }
+            $id = [Guid]::new($bytes)
         }
-        catch {
-            [void][Windows.Forms.MessageBox]::Show('Work Timer is already running.', $script:AppName, 'OK', 'Information')
-        }
+        finally { $reader.Dispose() }
+        $existing = [Threading.EventWaitHandle]::OpenExisting("Local\PresenceWorkTimer-$id")
+        try { [void]$existing.Set() }
+        finally { $existing.Dispose() }
         return $false
     }
 
-    $script:ActivateEvent = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::AutoReset, $eventName)
+    # Create the session-local event before publishing its random name to other launches.
+    $script:InstanceLock = $owner
+    $id = [Guid]::NewGuid()
+    $script:ActivateEvent = [Threading.EventWaitHandle]::new($false, [Threading.EventResetMode]::AutoReset, "Local\PresenceWorkTimer-$id")
+    $owner.Write($id.ToByteArray(), 0, 16)
+    $owner.Flush()
     return $true
 }
 
 function Close-SingleInstance {
     if ($null -ne $script:ActivateEvent) { $script:ActivateEvent.Dispose(); $script:ActivateEvent = $null }
-    if ($null -eq $script:Mutex) { return }
-    try { $script:Mutex.ReleaseMutex() } catch { }
-    finally { $script:Mutex.Dispose(); $script:Mutex = $null }
+    if ($null -ne $script:InstanceLock) { $script:InstanceLock.Dispose(); $script:InstanceLock = $null }
 }
 
 # ---------------------------------------------------------------------------
