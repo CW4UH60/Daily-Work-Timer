@@ -412,14 +412,48 @@ Describe 'Test-EndOfDayAlert gating' {
             Should -Invoke Show-EndOfDayAlert -Exactly 1
         }
 
-        It 'End Workday (Yes) hands over to the normal end-of-day flow without snoozing' {
+        It 'End Workday (Yes) hands over to the normal end-of-day flow without snoozing once the day ends' {
             $global:State = New-PlannedState -Start (Get-Date).AddHours(-8) -Hours 8
-            Mock Show-EndOfDayAlert { [pscustomobject]@{ Result = [Windows.Forms.DialogResult]::Yes; SnoozeMinutes = 5 } }
+            Mock Show-EndOfDayAlert { [pscustomobject]@{ Result = [Windows.Forms.DialogResult]::Yes; SnoozeMinutes = 50 } }
+            # The user confirms in the End Workday dialog, so the real flow ends the day.
+            Mock Request-EndWorkday { $global:State.Ended = $true }
 
             Test-EndOfDayAlert
 
             Should -Invoke Request-EndWorkday -Exactly 1
+            $global:EodAlertSnoozedUntil | Should -Be ([DateTime]::MinValue) -Because 'an ended day needs no reminder'
+            $global:EodAlertDialogOpen | Should -BeFalse
+        }
+
+        # The two cases below specify behaviour added by PR #8 (frontend/timer-bar-fixes). Main
+        # does not implement it yet, so they are skipped until PR #8 merges; un-skip them then.
+        It 'End Workday (Yes) then cancelling the confirmation counts as a 5-minute snooze' -Skip:$true {
+            $start = (Get-Date).AddHours(-8)
+            $global:State = New-PlannedState -Start $start -Hours 8
+            Mock Show-EndOfDayAlert { [pscustomobject]@{ Result = [Windows.Forms.DialogResult]::Yes; SnoozeMinutes = 50 } }
+            # The user cancels the End Workday confirmation: the day stays open.
+            Mock Request-EndWorkday { }
+
+            $before = Get-Date
+            Test-EndOfDayAlert
+            $after = Get-Date
+
+            Should -Invoke Request-EndWorkday -Exactly 1
+            $global:EodAlertSnoozedUntil | Should -BeGreaterOrEqual $before.AddMinutes(5) -Because 'a cancelled end is a 5-minute snooze, not the selected 50'
+            $global:EodAlertSnoozedUntil | Should -BeLessOrEqual $after.AddMinutes(5)
+            $global:EodAlertForEnd | Should -Be $start.AddHours(8)
+            $global:EodAlertDialogOpen | Should -BeFalse
+        }
+
+        It 'an alert closed by the timer (Abort) neither ends the day nor snoozes' -Skip:$true {
+            $global:State = New-PlannedState -Start (Get-Date).AddHours(-8) -Hours 8
+            Mock Show-EndOfDayAlert { [pscustomobject]@{ Result = [Windows.Forms.DialogResult]::Abort; SnoozeMinutes = 10 } }
+
+            Test-EndOfDayAlert
+
+            Should -Invoke Request-EndWorkday -Exactly 0
             $global:EodAlertSnoozedUntil | Should -Be ([DateTime]::MinValue)
+            $global:EodAlertForEnd | Should -BeNullOrEmpty
             $global:EodAlertDialogOpen | Should -BeFalse
         }
     }
