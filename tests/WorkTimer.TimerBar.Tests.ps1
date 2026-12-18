@@ -106,3 +106,11 @@ Describe 'End-of-day alert follow-up' -Skip:(-not $IsWindows) {
         { Test-EndOfDayAlert } | Should -Not -Throw
     }
 }
+
+AfterAll {
+    # Remove the stubs and globals this file defined so later test files start clean.
+    foreach ($name in @('Update-Display', 'Request-EndWorkday', 'Show-EndOfDayAlert')) {
+        Remove-Item -LiteralPath "Function:\$name" -ErrorAction SilentlyContinue
+    }
+    Remove-Variable -Name Settings, State, RequestEndCalls, EodAlertDialogOpen, EodAlertSnoozedUntil, EodAlertForEnd -Scope Global -ErrorAction SilentlyContinue
+}

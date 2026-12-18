@@ -2141,8 +2141,8 @@ function Initialize-MainWindow {
     $workArea = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     # Extra client height keeps the larger timer detail text fully visible.
     $form.ClientSize = [Drawing.Size]::new($workArea.Width, (Px 132))
-    $form.Width = $workArea.Width
     $form.FormBorderStyle = [Windows.Forms.FormBorderStyle]::FixedSingle
+    $form.Width = $workArea.Width
     $form.MaximizeBox = $false
     $form.StartPosition = [Windows.Forms.FormStartPosition]::Manual
     $form.Left = $workArea.Left
@@ -2359,6 +2359,8 @@ function Initialize-MainWindow {
         try { Update-Sample; Save-State } catch { Write-AppLog 'Could not save state while closing.' $_ }
     })
     $form.Add_Shown({
+            # Fit the bar to the work area of the screen it opened on before any startup prompt appears.
+            Update-BarBounds
             Invoke-UiAction 'Startup' { Complete-Startup }
     })
     Set-WindowAppIdentity -Form $form
