@@ -13,7 +13,9 @@
     is the timer start time plus Planned Hours and is not extended by inactive periods. A visual
     reminder begins 15 minutes before Scheduled End; choose 5, 10, 20, 30, 40, or 50 minutes to snooze, or end the workday.
 
-    Main window: always-on-top bottom bar with Pause, End Workday, and an ellipsis menu for other tools.
+    Main window: always-on-top bar spanning the full width of the screen's work area. It opens vertically
+    centred and can be dragged up or down (or to another monitor) by its title bar. It has Pause, End
+    Workday, and an ellipsis menu for other tools.
     Everything else (edit start time, reopen/reset the day, start with Windows, idle
     threshold, data tools) is under Ctrl+Shift+A.
 
@@ -26,7 +28,7 @@
       errors.log          Diagnostic log
 
     Launch without a console window (this is what the shortcuts created by the app use):
-      conhost.exe --headless pwsh.exe -NoProfile -STA -WindowStyle Hidden -File "C:\Path\WorkTimer.ps1"
+      conhost.exe --headless pwsh.exe -NoProfile -STA -WindowStyle Hidden -File "C:\Path\src\WorkTimer.ps1"
 #>
 
 [CmdletBinding()]
@@ -450,9 +452,14 @@ function Read-Settings {
             $script:Settings.IdleThresholdMinutes = [int]$minutes
         }
         # Last Planned Hours value the user chose; used as the default for each new workday.
-        $plannedHours = Get-PropertyValue $saved 'PlannedWorkHours'
-        if ($null -ne $plannedHours -and [double]$plannedHours -ge 0.25 -and [double]$plannedHours -le 24) {
-            $script:Settings.PlannedWorkHours = [math]::Round([double]$plannedHours, 2)
+        # Parsed on its own so a bad value (e.g. "eight", NaN) cannot discard the other settings.
+        $plannedRaw = Get-PropertyValue $saved 'PlannedWorkHours'
+        $plannedHours = [double]0
+        if ($null -ne $plannedRaw -and
+            [double]::TryParse([string]$plannedRaw, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$plannedHours) -and
+            -not [double]::IsNaN($plannedHours) -and -not [double]::IsInfinity($plannedHours) -and
+            $plannedHours -ge 0.25 -and $plannedHours -le 24) {
+            $script:Settings.PlannedWorkHours = [math]::Round($plannedHours, 2)
         }
     }
     catch { Write-AppLog 'Could not read settings; using defaults.' $_ }
@@ -514,7 +521,8 @@ function New-DayState {
     try {
         $settings = Get-Variable -Name Settings -ValueOnly -ErrorAction Ignore
         $savedHours = if ($null -ne $settings -and $null -ne $settings.PSObject.Properties['PlannedWorkHours']) { [double]$settings.PlannedWorkHours } else { $null }
-        if ($null -ne $savedHours -and $savedHours -ge 0.25 -and $savedHours -le 24) { $plannedHours = $savedHours }
+        if ($null -ne $savedHours -and -not [double]::IsNaN($savedHours) -and -not [double]::IsInfinity($savedHours) -and
+            $savedHours -ge 0.25 -and $savedHours -le 24) { $plannedHours = $savedHours }
     }
     catch { $plannedHours = [double]8 }
     [pscustomobject]@{
@@ -613,8 +621,16 @@ function Read-State {
         $state.EndReason = [string](Get-PropertyValue $saved 'EndReason' '')
         $state.CurrentIdleStart = ConvertFrom-IsoValue (Get-PropertyValue $saved 'CurrentIdleStart')
         $state.AdjustmentSeconds = [double](Get-PropertyValue $saved 'AdjustmentSeconds' 0)
-        $plannedHours = [double](Get-PropertyValue $saved 'PlannedWorkHours' $state.PlannedWorkHours)
-        $state.PlannedWorkHours = if ($plannedHours -ge 0.25 -and $plannedHours -le 24) { $plannedHours } else { [double]$state.PlannedWorkHours }
+        # Parsed on its own: a non-numeric, non-finite or out-of-range value falls back to the default
+        # (settings, else 8) instead of throwing and discarding the whole running workday.
+        $plannedRaw = Get-PropertyValue $saved 'PlannedWorkHours'
+        $plannedHours = [double]0
+        if ($null -ne $plannedRaw -and
+            [double]::TryParse([string]$plannedRaw, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$plannedHours) -and
+            -not [double]::IsNaN($plannedHours) -and -not [double]::IsInfinity($plannedHours) -and
+            $plannedHours -ge 0.25 -and $plannedHours -le 24) {
+            $state.PlannedWorkHours = $plannedHours
+        }
         $lastSample = ConvertFrom-IsoValue (Get-PropertyValue $saved 'LastSampleTime')
         $state.LastSampleTime = if ($null -eq $lastSample) { Get-Date } else { $lastSample }
 
@@ -1920,7 +1936,8 @@ function Get-PlannedEndTime {
 
 function Set-PlannedWorkHours {
     param([double]$Hours)
-    if ($Hours -lt 0.25 -or $Hours -gt 24) { return }
+    # NaN fails every comparison, so it must be rejected explicitly along with +/-Infinity.
+    if ([double]::IsNaN($Hours) -or [double]::IsInfinity($Hours) -or $Hours -lt 0.25 -or $Hours -gt 24) { return }
     $script:State.PlannedWorkHours = [math]::Round($Hours, 2)
     # Changing the planned workday creates a new scheduled end; permit its own alert.
     $script:EodAlertSnoozedUntil = [DateTime]::MinValue
@@ -1932,7 +1949,7 @@ function Set-PlannedWorkHours {
 function Save-PlannedHoursDefault {
     # Remembers the last Planned Hours the user chose so new workdays start with it (settings.json).
     param([double]$Hours)
-    if ($Hours -lt 0.25 -or $Hours -gt 24 -or $null -eq $script:Settings) { return }
+    if ([double]::IsNaN($Hours) -or [double]::IsInfinity($Hours) -or $Hours -lt 0.25 -or $Hours -gt 24 -or $null -eq $script:Settings) { return }
     $rounded = [math]::Round($Hours, 2)
     if ([double]$script:Settings.PlannedWorkHours -eq $rounded) { return }
     $script:Settings.PlannedWorkHours = $rounded
@@ -2447,15 +2464,18 @@ function Update-Display {
     $ui.Started.Text = if ($s.TrackingStarted) { Format-Time $s.SessionStart 'HH:mm' } else { '-' }
 
     $plannedEnd = Get-PlannedEndTime -State $s
-    $ui.EndOfDay.Text = if ($null -eq $plannedEnd) {
-        '-'
-    }
-    elseif ($plannedEnd.Date -gt ([DateTime]$s.SessionStart).Date) {
-        '{0} (next day)' -f (Format-Time $plannedEnd 'HH:mm')
+    # The label is narrow: an end on a later day is shown as 'HH:mm +1d', with the full text in the tooltip.
+    if ($null -eq $plannedEnd) {
+        $endText = '-'; $endTip = 'Scheduled end appears once the timer starts.'
     }
     else {
-        Format-Time $plannedEnd 'HH:mm'
+        $days = ($plannedEnd.Date - ([DateTime]$s.SessionStart).Date).Days
+        $endText = if ($days -gt 0) { '{0} +{1}d' -f (Format-Time $plannedEnd 'HH:mm'), $days } else { Format-Time $plannedEnd 'HH:mm' }
+        $endTip = 'Scheduled end: {0}{1}' -f (Format-Time $plannedEnd 'HH:mm'), $(if ($days -eq 1) { ' (next day)' } elseif ($days -gt 1) { " ($days days later)" } else { '' })
     }
+    if ($ui.EndOfDay.Text -ne $endText) { $ui.EndOfDay.Text = $endText }
+    if ($ui.EndOfDay.AccessibleName -ne $endTip) { $ui.EndOfDay.AccessibleName = $endTip }
+    if ($ui.ToolTip.GetToolTip($ui.EndOfDay) -ne $endTip) { $ui.ToolTip.SetToolTip($ui.EndOfDay, $endTip) }
 
     # Synchronize the editable control after state reloads/resets without recursively changing state.
     $plannedValue = [decimal]$s.PlannedWorkHours

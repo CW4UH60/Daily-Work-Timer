@@ -45,6 +45,23 @@ Describe 'Planned Hours default for new workdays' {
         (New-DayState).PlannedWorkHours | Should -Be 8
     }
 
+    It 'ignores a non-numeric saved default without losing the other settings' {
+        [IO.File]::WriteAllText($global:SettingsPath, '{ "IdleThresholdMinutes": 30, "PlannedWorkHours": "eight" }')
+
+        Read-Settings
+
+        $global:Settings.PlannedWorkHours | Should -Be 8
+        $global:Settings.IdleThresholdMinutes | Should -Be 30
+    }
+
+    It 'does not store NaN or infinity as the default' {
+        Read-Settings
+        Save-PlannedHoursDefault -Hours ([double]::NaN)
+        Save-PlannedHoursDefault -Hours ([double]::PositiveInfinity)
+
+        Test-Path -LiteralPath $global:SettingsPath | Should -BeFalse
+    }
+
     It 'does not store an out-of-range value as the default' {
         Read-Settings
         Save-PlannedHoursDefault -Hours 0.1
