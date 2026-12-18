@@ -21,6 +21,9 @@ BeforeAll {
         Set-WorkTimerTestStorage -Root $root
         $global:LegacyStatePath = Join-Path $global:AppDirectory 'presence-work-timer-state.json'
         $global:StartupWarnings = [Collections.Generic.List[string]]::new()
+        # New-DayState starts from the Planned Hours default in settings when one is loaded; clear it
+        # (it may be left by another test file) so these cases see the built-in default of 8.
+        $global:Settings = $null
     }
 
     function New-PlannedState {
@@ -192,25 +195,20 @@ Describe 'Planned hours persistence (Save-State / Read-State)' {
         $global:StartupWarnings.Count | Should -Be 0 -Because 'the state file is otherwise valid'
     }
 
-    It 'ends up with 8 planned hours for a non-numeric value (resulting value only)' {
-        # Checks only the resulting value. Today it gets there through the whole-state reset (see the
-        # skipped test below, which is the real regression check and is tied to the source fix).
-        Write-RawState @{ Version = 3; DateKey = '2026-07-03'; PlannedWorkHours = 'eight'; Periods = @() }
-
-        Read-State
-
-        $global:State.PlannedWorkHours | Should -Be 8
-    }
-
-    It 'keeps the rest of the day when only the planned hours value is non-numeric' -Skip:$true {
-        # SKIPPED - real bug in src/WorkTimer.ps1 Read-State: [double] on a non-numeric
-        # PlannedWorkHours throws inside the try block, so the catch path discards the WHOLE
-        # state (tracking, session start, periods) and warns that the file was unreadable,
-        # instead of falling back to 8 for that one field. Un-skip once Read-State parses it safely.
+    It 'falls back to 8 for non-numeric value <Value> and keeps the rest of the day' -ForEach @(
+        @{ Value = 'eight' }
+        @{ Value = 'NaN' }
+        @{ Value = 'Infinity' }
+        @{ Value = '' }
+    ) {
+        # Regression check: Read-State used to cast with [double], which threw on text such as 'eight'
+        # and made the catch path discard the whole day (tracking, session start, periods) with an
+        # "unreadable" warning, instead of falling back to 8 for this one field. Fixed in PR #8.
+        # 'NaN', 'Infinity' and '' pin the parser's handling of the other special values.
         Write-RawState @{
             Version = 3; DateKey = '2026-07-03'; RecordId = 'keep-me'; TrackingStarted = $true
             SessionStart = '2026-07-03T08:00:00.0000000'; LastSampleTime = '2026-07-03T10:00:00.0000000'
-            PlannedWorkHours = 'eight'; Periods = @()
+            PlannedWorkHours = $Value; Periods = @()
         }
 
         Read-State
@@ -273,11 +271,14 @@ Describe 'Set-PlannedWorkHours' {
         Should -Invoke Update-Display -Exactly 0
     }
 
-    It 'rejects NaN' -Skip:$true {
-        # SKIPPED - guard gap in src/WorkTimer.ps1 Set-PlannedWorkHours: NaN fails both the
-        # "-lt 0.25" and "-gt 24" checks, so it is stored and saved. Not reachable through the
-        # NumericUpDown today, but any other caller (e.g. a settings-backed default) could hit it.
-        Set-PlannedWorkHours -Hours ([double]::NaN)
+    It 'rejects <Label>' -ForEach @(
+        @{ Label = 'NaN'; Hours = [double]::NaN }
+        @{ Label = 'positive infinity'; Hours = [double]::PositiveInfinity }
+        @{ Label = 'negative infinity'; Hours = [double]::NegativeInfinity }
+    ) {
+        # Regression check: NaN fails both the "-lt 0.25" and "-gt 24" checks, so it used to be
+        # stored and saved. Fixed in PR #8 with an explicit IsNaN/IsInfinity guard.
+        Set-PlannedWorkHours -Hours $Hours
 
         $global:State.PlannedWorkHours | Should -Be 8
         Should -Invoke Save-State -Exactly 0
@@ -454,9 +455,8 @@ Describe 'Test-EndOfDayAlert gating' {
             $global:EodAlertDialogOpen | Should -BeFalse
         }
 
-        # The two cases below specify behaviour added by PR #8 (frontend/timer-bar-fixes). Main
-        # does not implement it yet, so they are skipped until PR #8 merges; un-skip them then.
-        It 'End Workday (Yes) then cancelling the confirmation counts as a 5-minute snooze' -Skip:$true {
+        # The two cases below specify behaviour added by PR #8 (frontend/timer-bar-fixes).
+        It 'End Workday (Yes) then cancelling the confirmation counts as a 5-minute snooze' {
             $start = (Get-Date).AddHours(-8)
             $global:State = New-PlannedState -Start $start -Hours 8
             Mock Show-EndOfDayAlert { [pscustomobject]@{ Result = [Windows.Forms.DialogResult]::Yes; SnoozeMinutes = 50 } }
@@ -474,7 +474,7 @@ Describe 'Test-EndOfDayAlert gating' {
             $global:EodAlertDialogOpen | Should -BeFalse
         }
 
-        It 'an alert closed by the timer (Abort) neither ends the day nor snoozes' -Skip:$true {
+        It 'an alert closed by the timer (Abort) neither ends the day nor snoozes' {
             $global:State = New-PlannedState -Start (Get-Date).AddHours(-8) -Hours 8
             Mock Show-EndOfDayAlert { [pscustomobject]@{ Result = [Windows.Forms.DialogResult]::Abort; SnoozeMinutes = 10 } }
 
