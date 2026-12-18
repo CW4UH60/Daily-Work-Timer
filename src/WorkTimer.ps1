@@ -9,8 +9,11 @@
     Inactive periods are: automatic idle (no input for the configured threshold), manual
     entries, pauses, time the timer was not running, and time the computer was asleep.
     Every period can be added, edited, or deleted, and totals are recalculated exactly.
+    Planned Hours is an editable scheduled workday duration (default: 8.00 hours); Scheduled End
+    is the timer start time plus Planned Hours and is not extended by inactive periods. A visual
+    reminder begins 15 minutes before Scheduled End; choose 5, 10, 20, 30, 40, or 50 minutes to snooze, or end the workday.
 
-    Main window: End Workday, Pause Timer, Idle Periods, Work History.
+    Main window: always-on-top bottom bar with Pause, End Workday, and an ellipsis menu for other tools.
     Everything else (edit start time, reopen/reset the day, start with Windows, idle
     threshold, data tools) is under Ctrl+Shift+A.
 
@@ -239,7 +242,7 @@ namespace PresenceWorkTimer.V4
 }
 
 # ---------------------------------------------------------------------------
-# MARK: Configuration and globals
+# Configuration and globals
 # ---------------------------------------------------------------------------
 
 $script:AppName = 'Work Timer'
@@ -302,9 +305,12 @@ $script:Scale = 1.0
 $script:Colors = @{}
 $script:Fonts = @{}
 $script:AppIcon = $null
+$script:EodAlertSnoozedUntil = [DateTime]::MinValue
+$script:EodAlertDialogOpen = $false
+$script:EodAlertForEnd = $null
 
 # ---------------------------------------------------------------------------
-# MARK: General helpers
+# General helpers
 # ---------------------------------------------------------------------------
 
 function Initialize-Storage {
@@ -426,7 +432,7 @@ function Get-SecondsToNextTenth {
 }
 
 # ---------------------------------------------------------------------------
-# MARK: Settings
+# Settings
 # ---------------------------------------------------------------------------
 
 function Read-Settings {
@@ -447,7 +453,7 @@ function Save-Settings {
 }
 
 # ---------------------------------------------------------------------------
-# MARK: Single instance
+# Single instance
 # ---------------------------------------------------------------------------
 
 function Initialize-SingleInstance {
@@ -488,7 +494,7 @@ function Close-SingleInstance {
 }
 
 # ---------------------------------------------------------------------------
-# MARK: Workday state
+# Workday state
 # ---------------------------------------------------------------------------
 
 function New-DayState {
@@ -507,6 +513,7 @@ function New-DayState {
         LastSampleTime    = Get-Date
         CurrentIdleStart  = $null
         AdjustmentSeconds = [double]0   # Only non-zero for a day migrated from version 1.
+        PlannedWorkHours  = [double]8   # Scheduled duration; does not affect active-time calculation.
         Periods           = New-List
     }
 }
@@ -554,6 +561,7 @@ function Save-State {
         LastSampleTime    = ConvertTo-IsoText $s.LastSampleTime
         CurrentIdleStart  = ConvertTo-IsoText $s.CurrentIdleStart
         AdjustmentSeconds = [double]$s.AdjustmentSeconds
+        PlannedWorkHours  = [double]$s.PlannedWorkHours
         Periods           = @(
             foreach ($p in $s.Periods) {
                 [ordered]@{ Id = $p.Id; Type = $p.Type; Start = ConvertTo-IsoText $p.Start; End = ConvertTo-IsoText $p.End }
@@ -586,6 +594,8 @@ function Read-State {
         $state.EndReason = [string](Get-PropertyValue $saved 'EndReason' '')
         $state.CurrentIdleStart = ConvertFrom-IsoValue (Get-PropertyValue $saved 'CurrentIdleStart')
         $state.AdjustmentSeconds = [double](Get-PropertyValue $saved 'AdjustmentSeconds' 0)
+        $plannedHours = [double](Get-PropertyValue $saved 'PlannedWorkHours' 8)
+        $state.PlannedWorkHours = if ($plannedHours -ge 0.25 -and $plannedHours -le 24) { $plannedHours } else { [double]8 }
         $lastSample = ConvertFrom-IsoValue (Get-PropertyValue $saved 'LastSampleTime')
         $state.LastSampleTime = if ($null -eq $lastSample) { Get-Date } else { $lastSample }
 
@@ -656,7 +666,7 @@ function Convert-LegacyState {
 }
 
 # ---------------------------------------------------------------------------
-# MARK: Time calculation
+# Time calculation
 # ---------------------------------------------------------------------------
 
 function Measure-UnionSeconds {
@@ -732,7 +742,7 @@ function Copy-PeriodList {
 }
 
 # ---------------------------------------------------------------------------
-# MARK: Tracking
+# Tracking
 # ---------------------------------------------------------------------------
 
 function Start-Tracking {
@@ -864,7 +874,7 @@ function Resolve-DowntimeGap {
 }
 
 # ---------------------------------------------------------------------------
-# MARK: Work history (JSON source of truth + generated Excel workbook)
+# Work history (JSON source of truth + generated Excel workbook)
 # ---------------------------------------------------------------------------
 
 function ConvertTo-HistoryRecord {
@@ -1353,7 +1363,7 @@ function Export-HistoryWorkbook {
 }
 
 # ---------------------------------------------------------------------------
-# MARK: Start with Windows (per-user Startup folder; no admin rights or Task Scheduler needed)
+# Start with Windows (per-user Startup folder; no admin rights or Task Scheduler needed)
 # ---------------------------------------------------------------------------
 
 function Get-LaunchCommand {
@@ -1432,7 +1442,7 @@ function Remove-LegacyStartupTask {
 }
 
 # ---------------------------------------------------------------------------
-# MARK: UI toolkit
+# UI toolkit
 # ---------------------------------------------------------------------------
 
 function Initialize-Theme {
@@ -1467,6 +1477,16 @@ function Initialize-Theme {
         Stat      = & $font 'Segoe UI Semibold' 12
         Clock     = & $font 'Segoe UI Light' 18
         Countdown = & $font 'Segoe UI Semibold' 10
+
+        # Slightly larger fonts used only by the movable full-width timer bar.
+        # The 40-point Hero value remains intentionally larger than the other fields.
+        BarTitle       = & $font 'Segoe UI Semibold' 16
+        BarDetail      = & $font 'Segoe UI' 11.5
+        BarDetailStrong= & $font 'Segoe UI Semibold' 12
+        BarCaption     = & $font 'Segoe UI Semibold' 9.5
+        BarStat        = & $font 'Segoe UI Semibold' 14
+        BarHeroUnit    = & $font 'Segoe UI' 12.5
+        BarCountdown   = & $font 'Segoe UI Semibold' 13
     }
     $script:AppIcon = New-AppIcon
 }
@@ -1872,9 +1892,136 @@ function Invoke-UiAction {
     }
 }
 
+function Get-PlannedEndTime {
+    # Scheduled end = timer start + planned hours. Pauses/idle periods do not move it.
+    param([object]$State = $script:State)
+    if (-not $State.TrackingStarted -or $null -eq $State.SessionStart) { return $null }
+    ([DateTime]$State.SessionStart).AddHours([double]$State.PlannedWorkHours)
+}
+
+function Set-PlannedWorkHours {
+    param([double]$Hours)
+    if ($Hours -lt 0.25 -or $Hours -gt 24) { return }
+    $script:State.PlannedWorkHours = [math]::Round($Hours, 2)
+    # Changing the planned workday creates a new scheduled end; permit its own alert.
+    $script:EodAlertSnoozedUntil = [DateTime]::MinValue
+    $script:EodAlertForEnd = $null
+    Save-State
+    Update-Display
+}
+
+function Show-EndOfDayAlert {
+    # Returns both the button result and the selected snooze duration.
+    param([Parameter(Mandatory)][DateTime]$ScheduledEnd)
+
+    $form = New-DialogForm -Title 'Work Timer - Scheduled End' -Width 500 -Height 270
+    $form.ControlBox = $false
+    # Make the alert an owned topmost dialog of Work Timer, so it appears above the timer.
+    if ($null -ne $script:MainForm -and -not $script:MainForm.IsDisposed) { $form.Owner = $script:MainForm }
+    $form.TopMost = $true
+    $form.Add_Shown({
+        param($source, $e)
+        $source.TopMost = $true
+        $source.BringToFront()
+        $source.Activate()
+    })
+
+    $stripe = [Windows.Forms.Panel]::new()
+    $stripe.Dock = 'Top'
+    $stripe.Height = Px 4
+    $stripe.BackColor = $script:Colors.Warning
+
+    $heading = New-Label 'Scheduled end is approaching' 24 22 $script:Fonts.Heading $script:Colors.Text
+    $message = New-Label ("Your scheduled end time is {0}. End the workday now, or choose how long to snooze this reminder." -f (Format-Time $ScheduledEnd 'HH:mm')) 24 56 $script:Fonts.Body $script:Colors.Text
+    $message.MaximumSize = [Drawing.Size]::new((Px 452), 0)
+
+    $snoozeCaption = New-Label 'SNOOZE FOR' 24 116 $script:Fonts.Caption $script:Colors.Muted
+    $snoozeBox = [Windows.Forms.ComboBox]::new()
+    $snoozeBox.DropDownStyle = [Windows.Forms.ComboBoxStyle]::DropDownList
+    $snoozeBox.Font = $script:Fonts.Body
+    $snoozeBox.Bounds = New-Rect 24 136 130 28
+    foreach ($minutes in @(5, 10, 20, 30, 40, 50)) { [void]$snoozeBox.Items.Add("$minutes minutes") }
+    $snoozeBox.SelectedIndex = 0
+
+    $footer = [Windows.Forms.Panel]::new()
+    $footer.Dock = 'Bottom'
+    $footer.Height = Px 64
+    $footer.BackColor = $script:Colors.Subtle
+
+    $endNow = New-Button 'End Workday' 0 14 126 36 'Primary'
+    $endNow.DialogResult = [Windows.Forms.DialogResult]::Yes
+    $endNow.Left = $form.ClientSize.Width - $endNow.Width - (Px 20)
+
+    $snooze = New-Button 'Snooze' 0 14 104 36 'Secondary'
+    $snooze.DialogResult = [Windows.Forms.DialogResult]::No
+    $snooze.Left = $endNow.Left - $snooze.Width - (Px 8)
+
+    $footer.Controls.AddRange(@($snooze, $endNow))
+    $form.AcceptButton = $endNow
+    $form.CancelButton = $snooze
+    $form.Controls.AddRange(@($stripe, $heading, $message, $snoozeCaption, $snoozeBox, $footer))
+    $form.ClientSize = [Drawing.Size]::new($form.ClientSize.Width, (Px 186) + $footer.Height)
+
+    try {
+        # Explicit modal ownership preserves the alert's z-order above the always-on-top main window.
+        $result = if ($null -ne $form.Owner) { $form.ShowDialog($form.Owner) } else { Show-Modal $form }
+        $minutes = @(5, 10, 20, 30, 40, 50)[$snoozeBox.SelectedIndex]
+        return [pscustomobject]@{ Result = $result; SnoozeMinutes = [int]$minutes }
+    }
+    finally { $form.Dispose() }
+}
+
+function Test-EndOfDayAlert {
+    # Alerts from 15 minutes before scheduled end onward. Snooze repeats after the selected duration
+    # while the workday remains open. The alert is based on calendar scheduled end, not active time.
+    if ($script:EodAlertDialogOpen) { return }
+    $s = $script:State
+    if (-not $s.TrackingStarted -or $s.Ended -or $null -eq $s.SessionStart) { return }
+
+    $now = Get-Date
+    $scheduledEnd = Get-PlannedEndTime -State $s
+    if ($null -eq $scheduledEnd -or $now -lt $scheduledEnd.AddMinutes(-15)) { return }
+    if ($now -lt $script:EodAlertSnoozedUntil) { return }
+    if ($null -ne $script:EodAlertForEnd -and ([DateTime]$script:EodAlertForEnd) -ne $scheduledEnd) { $script:EodAlertForEnd = $null }
+
+    $script:EodAlertDialogOpen = $true
+    try {
+        $choice = Show-EndOfDayAlert -ScheduledEnd $scheduledEnd
+        if ($choice.Result -eq [Windows.Forms.DialogResult]::Yes) {
+            # Reuse the normal end-of-day confirmation/workflow, so history is saved consistently.
+            Request-EndWorkday
+        }
+        else {
+            $script:EodAlertSnoozedUntil = (Get-Date).AddMinutes([int]$choice.SnoozeMinutes)
+            $script:EodAlertForEnd = $scheduledEnd
+        }
+    }
+    finally {
+        $script:EodAlertDialogOpen = $false
+        Update-Display
+    }
+}
+
 # ---------------------------------------------------------------------------
-# MARK: Main window
+# Main window
 # ---------------------------------------------------------------------------
+
+function New-MovableBarGroup {
+    param([Parameter(Mandatory)][double]$Width)
+    $panel = [Windows.Forms.Panel]::new()
+    $panel.Width = Px $Width
+    # Extra height prevents descenders in the exact-time line from clipping.
+    $panel.Height = Px 108
+    $panel.Margin = [Windows.Forms.Padding]::new(0)
+    $panel.BackColor = $script:Colors.Header
+    $panel.Add_Paint({
+        param($source, $e)
+        $pen = [Drawing.Pen]::new([Drawing.Color]::FromArgb(70, [Drawing.Color]::White))
+        try { $e.Graphics.DrawLine($pen, $source.Width - 1, (Px 10), $source.Width - 1, $source.Height - (Px 10)) }
+        finally { $pen.Dispose() }
+    })
+    $panel
+}
 
 function Initialize-MainWindow {
     $c = $script:Colors
@@ -1884,66 +2031,142 @@ function Initialize-MainWindow {
     $form = [Windows.Forms.Form]::new()
     $form.Text = $script:AppName
     $form.AutoScaleMode = [Windows.Forms.AutoScaleMode]::None
-    $form.ClientSize = [Drawing.Size]::new((Px 460), (Px 522))
+    # A normal title bar allows the compact timer window to be moved anywhere on screen.
+    # TopMost keeps it visible over other windows without covering an entire screen edge.
+    # Span the primary display width. The standard title bar remains so the bar can still be moved vertically.
+    $workArea = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    # Extra client height keeps the larger timer detail text fully visible.
+    $form.ClientSize = [Drawing.Size]::new($workArea.Width, (Px 132))
     $form.FormBorderStyle = [Windows.Forms.FormBorderStyle]::FixedSingle
     $form.MaximizeBox = $false
-    $form.StartPosition = [Windows.Forms.FormStartPosition]::CenterScreen
-    $form.BackColor = $c.Window
+    $form.StartPosition = [Windows.Forms.FormStartPosition]::Manual
+    $form.Left = $workArea.Left
+    $form.Top = $workArea.Top + [math]::Max(0, [int](($workArea.Height - $form.Height) / 2))
+    $form.ShowInTaskbar = $true
+    $form.TopMost = $true
+    $form.BackColor = $c.Header
     $form.Font = $f.Body
     $form.Icon = $script:AppIcon
     $form.KeyPreview = $true
     $script:MainForm = $form
 
-    # Header
-    $header = [Windows.Forms.Panel]::new(); $header.Dock = 'Top'; $header.Height = Px 72; $header.BackColor = $c.Header
-    $ui.Title = New-Label 'Work Timer' 22 11 $f.Title ([Drawing.Color]::White)
-    $ui.Date = New-Label '' 23 43 $f.Small $c.HeaderMuted
-    $ui.Clock = New-Label '' 270 12 $f.Clock ([Drawing.Color]::White) 170 34 ([Drawing.ContentAlignment]::MiddleRight)
-    $header.Controls.AddRange(@($ui.Title, $ui.Date, $ui.Clock))
+    # Compact movable, always-on-top timer window. The 40-point active-hours number remains the primary display.
+    $bar = [Windows.Forms.FlowLayoutPanel]::new()
+    $bar.Dock = [Windows.Forms.DockStyle]::Fill
+    $bar.FlowDirection = [Windows.Forms.FlowDirection]::LeftToRight
+    $bar.WrapContents = $false
+    $bar.AutoScroll = $true
+    $bar.Padding = [Windows.Forms.Padding]::new((Px 8), (Px 8), (Px 8), (Px 8))
+    $bar.BackColor = $c.Header
 
-    # Hero card: status, hours, countdown
-    $hero = New-Card 16 88 428 196
-    $ui.StatusDot = New-Label ([string][char]0x25CF) 16 13 $f.Strong $c.Neutral
-    $ui.Status = New-Label '' 32 14 $f.Strong $c.Text
-    $ui.Hours = New-Label '0.0' 12 32 $f.Hero $c.Text
-    $ui.HoursUnit = New-Label 'hours active' 120 78 $f.HeroUnit $c.Muted
-    $ui.CountdownCaption = New-Label '' 20 122 $f.Small $c.Muted
-    $ui.CountdownValue = New-Label '' 290 119 $f.Countdown $c.Text 118 24 ([Drawing.ContentAlignment]::MiddleRight)
-    $ui.Track = [Windows.Forms.Panel]::new(); $ui.Track.Bounds = New-Rect 20 148 388 8; $ui.Track.BackColor = $c.Track
+    # App/status group.
+    $identity = New-MovableBarGroup 148
+    $ui.Title = New-Label 'Work Timer — drag title bar to move' 8 6 $f.BarTitle ([Drawing.Color]::White)
+    $ui.StatusDot = New-Label ([string][char]0x25CF) 8 36 $f.BarDetailStrong $c.Neutral
+    $ui.Status = New-Label '' 24 35 $f.BarDetailStrong ([Drawing.Color]::White) 116 21
+    $ui.Footer = New-Label '' 8 60 $f.BarDetail $c.HeaderMuted 132 22
+    $identity.Controls.AddRange(@($ui.Title, $ui.StatusDot, $ui.Status, $ui.Footer))
+
+    # Main active-hours group.
+    $activeGroup = New-MovableBarGroup 250
+    $ui.Hours = New-Label '0.0' 4 -3 $f.Hero ([Drawing.Color]::White)
+    # Leave clear space after the 40-point number so its glyphs never cover the leading h.
+    $ui.HoursUnit = New-Label 'hours active' 116 42 $f.BarHeroUnit $c.HeaderMuted 126 26
+    # Full-height exact-time line with added lower clearance for descenders.
+    $ui.Exact = New-Label '' 5 78 $f.BarDetail $c.HeaderMuted 235 24
+    $activeGroup.Controls.AddRange(@($ui.Hours, $ui.HoursUnit, $ui.Exact))
+
+    # Next-tenth countdown and progress group.
+    $countdownGroup = New-MovableBarGroup 150
+    $ui.CountdownCaption = New-Label '' 8 13 $f.BarCaption $c.HeaderMuted 134 18
+    $ui.CountdownValue = New-Label '' 8 35 $f.BarCountdown ([Drawing.Color]::White) 130 27 ([Drawing.ContentAlignment]::MiddleLeft)
+    $ui.Track = [Windows.Forms.Panel]::new(); $ui.Track.Bounds = New-Rect 8 70 130 8; $ui.Track.BackColor = $c.Track
     $ui.TrackFill = [Windows.Forms.Panel]::new(); $ui.TrackFill.Bounds = [Drawing.Rectangle]::new(0, 0, 0, $ui.Track.Height); $ui.TrackFill.BackColor = $c.Accent
     $ui.Track.Controls.Add($ui.TrackFill)
-    $ui.Exact = New-Label '' 20 166 $f.Small $c.Muted
-    $hero.Controls.AddRange(@($ui.StatusDot, $ui.Status, $ui.Hours, $ui.HoursUnit, $ui.CountdownCaption, $ui.CountdownValue, $ui.Track, $ui.Exact))
+    $countdownGroup.Controls.AddRange(@($ui.CountdownCaption, $ui.CountdownValue, $ui.Track))
 
-    # Stats card
-    $stats = New-Card 16 296 428 78
+    # Planned duration and scheduled end groups.
+    $plannedGroup = New-MovableBarGroup 170
+    $plannedCaption = New-Label 'PLANNED HOURS' 8 13 $f.BarCaption $c.HeaderMuted
+    $ui.PlannedHours = [Windows.Forms.NumericUpDown]::new()
+    $ui.PlannedHours.Bounds = New-Rect 8 39 88 30
+    $ui.PlannedHours.Font = $f.BarDetailStrong
+    $ui.PlannedHours.DecimalPlaces = 2
+    $ui.PlannedHours.Increment = [decimal]0.25
+    $ui.PlannedHours.Minimum = [decimal]0.25
+    $ui.PlannedHours.Maximum = [decimal]24
+    $ui.PlannedHours.Value = [decimal]$script:State.PlannedWorkHours
+    $plannedSuffix = New-Label 'hours' 103 44 $f.BarDetail ([Drawing.Color]::White)
+    $plannedGroup.Controls.AddRange(@($plannedCaption, $ui.PlannedHours, $plannedSuffix))
+
+    $endGroup = New-MovableBarGroup 128
+    $eodCaption = New-Label 'SCHEDULED END' 8 13 $f.BarCaption $c.HeaderMuted
+    $ui.EndOfDay = New-Label '-' 8 39 $f.BarStat ([Drawing.Color]::White) 112 28 ([Drawing.ContentAlignment]::MiddleLeft)
+    $endGroup.Controls.AddRange(@($eodCaption, $ui.EndOfDay))
+
+    # Started, inactive, and presence group.
+    $stats = New-MovableBarGroup 258
     $captions = @('STARTED', 'INACTIVE', 'PRESENCE')
     $values = @()
     for ($n = 0; $n -lt 3; $n++) {
-        $x = 20 + ($n * 140)
-        $stats.Controls.Add((New-Label $captions[$n] $x 14 $f.Caption $c.Muted))
-        $value = New-Label '-' $x 34 $f.Stat $c.Text
+        $x = 8 + ($n * 84)
+        $stats.Controls.Add((New-Label $captions[$n] $x 13 $f.BarCaption $c.HeaderMuted 76 16))
+        $value = New-Label '-' $x 39 $f.BarStat ([Drawing.Color]::White) 76 28 ([Drawing.ContentAlignment]::MiddleLeft)
         $stats.Controls.Add($value)
         $values += $value
     }
     $ui.Started = $values[0]; $ui.Inactive = $values[1]; $ui.Presence = $values[2]
 
-    # Actions
-    $ui.EndButton = New-Button 'End Workday' 16 388 210 42 'Primary'
-    $ui.PauseButton = New-Button 'Pause Timer' 234 388 210 42
-    $ui.IdleButton = New-Button 'Idle Periods' 16 438 210 42
-    $ui.HistoryButton = New-Button 'Work History' 234 438 210 42
-    $ui.Footer = New-Label '' 18 494 $f.Small $c.Muted 424 20
+    # Main actions and overflow menu.
+    $actions = New-MovableBarGroup 204
+    $ui.PauseButton = New-Button 'Pause Timer' 8 29 92 38
+    $ui.EndButton = New-Button 'End Workday' 106 29 92 38 'Primary'
+    $actions.Controls.AddRange(@($ui.PauseButton, $ui.EndButton))
 
-    $ui.EndButton.Add_Click({ Invoke-UiAction 'End workday' { Request-EndWorkday } })
-    $ui.PauseButton.Add_Click({ Invoke-UiAction 'Pause' { Switch-Pause } })
-    $ui.IdleButton.Add_Click({ Invoke-UiAction 'Idle periods' { Show-PeriodEditor } })
-    $ui.HistoryButton.Add_Click({ Invoke-UiAction 'Work history' { Show-WorkHistory } })
-    $ui.Footer.Add_Click({
-        if (@(Get-PendingReviews).Count -gt 0) { Invoke-UiAction 'Previous workday' { Show-PendingReviews } }
+    $overflow = New-MovableBarGroup 48
+    $ui.MenuButton = New-Button ([string][char]0x22EF) 5 24 38 42
+    $ui.MenuButton.Font = [Drawing.Font]::new('Segoe UI', 18, [Drawing.FontStyle]::Regular)
+    $ui.MenuButton.AccessibleName = 'More options'
+    $overflow.Controls.Add($ui.MenuButton)
+
+    $menu = [Windows.Forms.ContextMenuStrip]::new()
+    $idleItem = $menu.Items.Add('Idle Periods')
+    $historyItem = $menu.Items.Add('Work History')
+    $editStartItem = $menu.Items.Add('Edit Start Time')
+    [void]$menu.Items.Add('-')
+    $advancedItem = $menu.Items.Add('Advanced Tools')
+    [void]$menu.Items.Add('-')
+    $closeItem = $menu.Items.Add('Close Work Timer')
+    $idleItem.Add_Click({ Invoke-UiAction 'Idle periods' { Show-PeriodEditor } })
+    $historyItem.Add_Click({ Invoke-UiAction 'Work history' { Show-WorkHistory } })
+    $editStartItem.Add_Click({ Invoke-UiAction 'Edit start time' { Show-EditStartTime } })
+    $advancedItem.Add_Click({ Invoke-UiAction 'Advanced tools' { Show-AdvancedTools } })
+    $closeItem.Add_Click({ $script:MainForm.Close() })
+    # Assign the menu to the button and explicitly open it on a normal left click.
+    $ui.MenuButton.ContextMenuStrip = $menu
+    $ui.MenuButton.Add_Click({
+        param($source, $e)
+        $source.ContextMenuStrip.Show($source, [Drawing.Point]::new(0, $source.Height))
     })
 
-    $form.Controls.AddRange(@($hero, $stats, $ui.EndButton, $ui.PauseButton, $ui.IdleButton, $ui.HistoryButton, $ui.Footer, $header))
+    $ui.PlannedHours.Add_ValueChanged({
+        param($source, $e)
+        Invoke-UiAction 'Update planned work hours' { Set-PlannedWorkHours -Hours ([double]$source.Value) }
+    })
+    $ui.EndButton.Add_Click({ Invoke-UiAction 'End workday' { Request-EndWorkday } })
+    $ui.PauseButton.Add_Click({ Invoke-UiAction 'Pause' { Switch-Pause } })
+
+    # Fill unused display width before the actions so Pause, End Workday, and the ellipsis stay at the far right.
+    # The timer remains horizontally full-width and can still be dragged vertically by its title bar.
+    $spacer = [Windows.Forms.Panel]::new()
+    $spacer.Height = Px 108
+    $spacer.Margin = [Windows.Forms.Padding]::new(0)
+    $fixedContentWidth = Px 1356   # identity + active + countdown + planned + end + stats + actions + ellipsis groups
+    $spacer.Width = [math]::Max(0, $form.ClientSize.Width - $fixedContentWidth - (Px 16))
+
+    $bar.Controls.AddRange(@($identity, $activeGroup, $countdownGroup, $plannedGroup, $endGroup, $stats, $spacer, $actions, $overflow))
+    $form.Controls.Add($bar)
+
     $form.Add_KeyDown({
         param($source, $e)
         if ($e.Control -and $e.Shift -and $e.KeyCode -eq [Windows.Forms.Keys]::A) {
@@ -1965,7 +2188,9 @@ function Initialize-MainWindow {
         if ($null -ne $script:Timer) { $script:Timer.Stop() }
         try { Update-Sample; Save-State } catch { Write-AppLog 'Could not save state while closing.' $_ }
     })
-    $form.Add_Shown({ Invoke-UiAction 'Startup' { Complete-Startup } })
+    $form.Add_Shown({
+            Invoke-UiAction 'Startup' { Complete-Startup }
+    })
     Set-WindowAppIdentity -Form $form
 }
 
@@ -2007,7 +2232,6 @@ function Show-MainWindow {
     if ($null -eq $form -or $form.IsDisposed) { return }
     if ($form.WindowState -eq [Windows.Forms.FormWindowState]::Minimized) { $form.WindowState = [Windows.Forms.FormWindowState]::Normal }
     $form.TopMost = $true
-    $form.TopMost = $false
     $form.Activate()
 }
 
@@ -2021,11 +2245,12 @@ function Update-Display {
     $summary = Get-WorkSummary
     $active = $summary.ActiveSeconds
 
-    $ui.Clock.Text = $now.ToString('HH:mm:ss', $script:Culture)
-    $ui.Date.Text = $now.ToString('D', [Globalization.CultureInfo]::CurrentCulture)
+    # Bottom-bar layout has no date label; date remains available in Work History.
     $ui.Hours.Text = (Get-RoundedHours $active).ToString('0.0', [Globalization.CultureInfo]::CurrentCulture)
-    $ui.HoursUnit.Left = $ui.Hours.Right
-    $ui.HoursUnit.Top = $ui.Hours.Bottom - $ui.HoursUnit.Height - (Px 14)
+    # Compact-bar placement: keep the unit beside the 40-point active-hours number.
+    # Fixed placement leaves a clear gap after the large number.
+    $ui.HoursUnit.Left = Px 116
+    $ui.HoursUnit.Top = Px 42
 
     $counting = $s.TrackingStarted -and -not $s.Ended -and -not $s.Paused -and $null -eq $s.CurrentIdleStart
     if ($s.Ended) { $status = 'Workday complete'; $dot = $c.Accent; $caption = "Ended at $(Format-Time $s.EndedAt 'HH:mm')" }
@@ -2048,6 +2273,22 @@ function Update-Display {
     $ui.Exact.Text = if ($s.TrackingStarted) { 'Exact: {0}' -f (Format-Duration $active) } else { '' }
 
     $ui.Started.Text = if ($s.TrackingStarted) { Format-Time $s.SessionStart 'HH:mm' } else { '-' }
+
+    $plannedEnd = Get-PlannedEndTime -State $s
+    $ui.EndOfDay.Text = if ($null -eq $plannedEnd) {
+        '-'
+    }
+    elseif ($plannedEnd.Date -gt ([DateTime]$s.SessionStart).Date) {
+        '{0} (next day)' -f (Format-Time $plannedEnd 'HH:mm')
+    }
+    else {
+        Format-Time $plannedEnd 'HH:mm'
+    }
+
+    # Synchronize the editable control after state reloads/resets without recursively changing state.
+    $plannedValue = [decimal]$s.PlannedWorkHours
+    if ($ui.PlannedHours.Value -ne $plannedValue) { $ui.PlannedHours.Value = $plannedValue }
+
     $ui.Inactive.Text = if ($s.TrackingStarted) { Format-Duration $summary.InactiveSeconds } else { '-' }
     $ui.Presence.Text = if ($script:IsPresent) { 'Active' } else { 'Away {0}' -f (Format-Duration ($script:IdleMilliseconds / 1000)) }
     $ui.Presence.ForeColor = if ($script:IsPresent) { $c.Success } else { $c.Warning }
@@ -2056,7 +2297,7 @@ function Update-Display {
     $ui.EndButton.Enabled = $open
     $ui.PauseButton.Enabled = $open
     $ui.PauseButton.Text = if ($s.Paused) { 'Resume Timer' } else { 'Pause Timer' }
-    $ui.IdleButton.Enabled = [bool]$s.TrackingStarted
+    # Idle Periods is available from the ellipsis menu; the editor itself checks whether tracking has started.
 
     $pending = @($script:History | Where-Object { $_.NeedsReview }).Count
     $ui.Footer.Cursor = if ($pending -gt 0) { [Windows.Forms.Cursors]::Hand } else { [Windows.Forms.Cursors]::Default }
@@ -2098,6 +2339,7 @@ function Invoke-Tick {
         $script:ReviewPromptDue = $true
     }
     Update-Display
+    Test-EndOfDayAlert
 }
 
 function Request-EndWorkday {
@@ -2114,7 +2356,7 @@ function Request-EndWorkday {
 }
 
 # ---------------------------------------------------------------------------
-# MARK: Idle & inactive period editor
+# Idle & inactive period editor
 # ---------------------------------------------------------------------------
 
 function Show-PeriodEditor {
@@ -2252,7 +2494,7 @@ function Show-PeriodEditor {
 }
 
 # ---------------------------------------------------------------------------
-# MARK: Work history viewer
+# Work history viewer
 # ---------------------------------------------------------------------------
 
 function Show-WorkHistory {
@@ -2349,7 +2591,7 @@ function Show-WorkHistory {
 }
 
 # ---------------------------------------------------------------------------
-# MARK: Correct a past day: enter the real end time or the hours worked
+# Correct a past day: enter the real end time or the hours worked
 # ---------------------------------------------------------------------------
 
 function Show-EditDayRecord {
@@ -2483,7 +2725,7 @@ function Show-PendingReviews {
 }
 
 # ---------------------------------------------------------------------------
-# MARK: Advanced tools (Ctrl+Shift+A)
+# Advanced tools (Ctrl+Shift+A)
 # ---------------------------------------------------------------------------
 
 function Show-AdvancedTools {
@@ -2634,7 +2876,7 @@ function Invoke-ResetToday {
 }
 
 # ---------------------------------------------------------------------------
-# MARK: Startup
+# Startup
 # ---------------------------------------------------------------------------
 
 function Show-FatalStartupError {
@@ -2654,7 +2896,8 @@ try {
     [Windows.Forms.Application]::EnableVisualStyles()
     try { [Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false) } catch { }
     try { [void][Windows.Forms.Application]::SetHighDpiMode([Windows.Forms.HighDpiMode]::SystemAware) } catch { }
-    [Windows.Forms.Application]::SetUnhandledExceptionMode([Windows.Forms.UnhandledExceptionMode]::CatchException)
+    # A PowerShell profile or host can create a Windows Forms control before this script starts.
+    # In that case Windows refuses to change the thread exception mode; logging remains available.
     [Windows.Forms.Application]::add_ThreadException({
         param($source, $e)
         Write-AppLog "Unhandled UI error: $($e.Exception.Message)"
